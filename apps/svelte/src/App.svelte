@@ -449,6 +449,10 @@
     return label;
   }
 
+  // hidden on every start, so opening the app next to someone does not show it; the eye shows it until reload
+  let netWorthShown = $state(false);
+  const MASK = '••• •••,••';
+
   let totalNetWorth = $derived.by(() => {
     let sum = 0;
     for (const acc of visibleAccounts) {
@@ -1633,18 +1637,34 @@
     <!-- Net Worth Box -->
     <div class="net-worth-panel">
       <div class="nw-header">
-        <span class="nw-label">WARTOŚĆ NETTO</span>
+        <span class="nw-label">
+          WARTOŚĆ NETTO
+          <button
+            type="button"
+            class="nw-eye"
+            title={netWorthShown ? 'Ukryj wartość netto' : 'Pokaż wartość netto'}
+            aria-label={netWorthShown ? 'Ukryj wartość netto' : 'Pokaż wartość netto'}
+            aria-pressed={netWorthShown}
+            onclick={() => (netWorthShown = !netWorthShown)}
+          >
+            {#if netWorthShown}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            {/if}
+          </button>
+        </span>
         <select class="currency-select mono" bind:value={baseCurrency}>
           {#each ALL_CURRENCIES as cur}
             <option value={cur}>{cur}</option>
           {/each}
         </select>
       </div>
-      <div class="nw-value mono {totalNetWorth >= 0 ? 'pos' : 'neg'}">
-        {formatMoney(totalNetWorth, baseCurrency)}
+      <div class="nw-value mono {netWorthShown ? (totalNetWorth >= 0 ? 'pos' : 'neg') : 'masked'}">
+        {netWorthShown ? formatMoney(totalNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
       </div>
       {#if baseCurrency !== 'PLN'}
-        <div class="nw-subvalue mono">≈ {formatMoney(totalNetWorthPln, 'PLN')}</div>
+        <div class="nw-subvalue mono">≈ {netWorthShown ? formatMoney(totalNetWorthPln, 'PLN') : `${MASK} PLN`}</div>
       {/if}
       <div class="nw-meta">
         <span>{visibleAccounts.length} kont</span>
@@ -3081,9 +3101,34 @@
   }
 
   .nw-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.06em;
+    color: var(--text-secondary);
+  }
+
+  .nw-eye {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .nw-eye:hover,
+  .nw-eye:focus-visible {
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+  }
+
+  .nw-value.masked {
     color: var(--text-secondary);
   }
 
