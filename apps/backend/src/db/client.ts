@@ -231,6 +231,12 @@ export async function initDB() {
         );
     `);
 
+    const linkColumns = new Set(
+        (await db.execute(`PRAGMA table_info(connector_links)`)).rows.map((row: any) => String(row.name)),
+    );
+    // the kind of login a consent was made with (personal or business), to make the next one the same way
+    if (!linkColumns.has('psu_type')) await db.execute(`ALTER TABLE connector_links ADD COLUMN psu_type TEXT`);
+
     await db.execute(`
         CREATE INDEX IF NOT EXISTS idx_connector_links_group
             ON connector_links(group_id, provider, created_at DESC);

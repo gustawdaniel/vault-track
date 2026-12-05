@@ -118,6 +118,29 @@ async function applySessionMapping(link: any, accounts: EnableBankingAccount[]) 
     return mapping;
 }
 
+/**
+ * The kind of login for a new consent: the one the last consent of that account was made with, or the other one when
+ * that consent failed or the bank shared no account in it (a business account is not visible from a personal login).
+ * Consents made before this was stored were personal.
+ */
+export function choosePsuType(previous: { status: string; psu_type?: unknown; provider_account_id?: unknown } | null): 'personal' | 'business' {
+    const type = previous?.psu_type === 'business' ? 'business' : 'personal';
+    if (!previous) return type;
+    const failed = previous.status === 'error' || (previous.status === 'authorized' && !previous.provider_account_id);
+    return failed ? (type === 'business' ? 'personal' : 'business') : type;
+}
+
+async function previousConsent(groupId: string, aspspName: string, accountId: string) {
+    const result = await db.execute({
+        sql: `SELECT status, psu_type, provider_account_id FROM connector_links
+              WHERE group_id = ? AND provider = 'enablebanking' AND aspsp_name = ? AND vaulttrack_account_id = ?
+                AND status IN ('authorized', 'expired', 'error')
+              ORDER BY created_at DESC LIMIT 1`,
+        args: [groupId, aspspName, accountId],
+    });
+    return result.rows.length > 0 ? (result.rows[0] as any) : null;
+}
+
 function parseAccounts(value: unknown): EnableBankingAccount[] {
     if (!value) return [];
     try {
@@ -216,12 +239,13 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
 
             const id = crypto.randomUUID();
             const state = crypto.randomUUID();
+            const psuType = body.psuType ?? choosePsuType(await previousConsent(groupId, body.aspspName, account.id));
 
             await db.execute({
                 sql: `INSERT INTO connector_links
-                        (id, group_id, provider, aspsp_name, state, vaulttrack_account_id, status, created_at)
-                      VALUES (?, ?, 'enablebanking', ?, ?, ?, 'pending', ?)`,
-                args: [id, groupId, body.aspspName, state, account.id, Date.now()],
+                        (id, group_id, provider, aspsp_name, state, vaulttrack_account_id, status, created_at, psu_type)
+                      VALUES (?, ?, 'enablebanking', ?, ?, ?, 'pending', ?, ?)`,
+                args: [id, groupId, body.aspspName, state, account.id, Date.now(), psuType],
             });
 
             try {
@@ -230,7 +254,7 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
                     country: body.country,
                     state,
                     redirectUrl,
-                    psuType: body.psuType,
+                    psuType,
                     validUntilDays: body.validUntilDays,
                 });
 
@@ -263,6 +287,14 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
 
             if (error) {
                 const message = error_description || error;
+                // the bank turned the login down: the link is not waiting any more, and the next attempt tries the
+                // other kind of login (choosePsuType)
+                if (state) {
+                    await db.execute({
+                        sql: `UPDATE connector_links SET status = 'error', error = ? WHERE state = ? AND status = 'pending'`,
+                        args: [`authorization: ${message}`, String(state)],
+                    });
+                }
                 if (wantsHtml) {
                     return reply.type('text/html').send(
                         `<h1>Authorization failed</h1><p>${message}</p>`,
@@ -439,6 +471,7 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
                     providerAccountId: row.provider_account_id
                         ? String(row.provider_account_id)
                         : null,
+                    psuType: row.psu_type ? String(row.psu_type) : null,
                     accounts: parseAccounts(row.provider_accounts_json).map((account) => ({
                         uid: account.uid,
                         name: account.name || null,

@@ -137,3 +137,18 @@ describe('Enable Banking adapter', () => {
         expect(card).toMatchObject({ date: '2026-10-20', bookingDate: '2026-10-21' });
     });
 });
+
+describe('choosePsuType', () => {
+    it('repeats the kind of login of the last consent, personal when it was not stored', async () => {
+        const { choosePsuType } = await import('./enablebanking.routes');
+        expect(choosePsuType(null)).toBe('personal');
+        expect(choosePsuType({ status: 'expired', provider_account_id: 'acc' })).toBe('personal');
+        expect(choosePsuType({ status: 'expired', psu_type: 'business', provider_account_id: 'acc' })).toBe('business');
+    });
+
+    it('tries the other kind when the bank shared no account or the login failed', async () => {
+        const { choosePsuType } = await import('./enablebanking.routes');
+        expect(choosePsuType({ status: 'authorized', provider_account_id: null })).toBe('business');
+        expect(choosePsuType({ status: 'error', psu_type: 'business' })).toBe('personal');
+    });
+});

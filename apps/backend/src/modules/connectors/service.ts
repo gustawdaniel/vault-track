@@ -185,10 +185,14 @@ const GENERIC_WORDS = new Set([
     'www', 'com', 'net', 'org', 'spolka', 'ograniczona', 'ograniczonej', 'odpowiedzialnoscia', 'ogranic',
     'platnosc', 'oplata', 'zakup', 'transakcja', 'karta', 'karty', 'blik', 'przelew', 'sklep', 'bilet', 'bilety',
 ]);
+// the company a bank names for a brand people know it by (a Revolut transfer to KOLEO says only "To ASTARIUM ...")
+const BRAND_OF_COMPANY: Record<string, string> = {
+    astarium: 'koleo',
+};
 export function nameWords(...texts: Array<string | undefined | null>): Set<string> {
     const words = texts.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l')
         .split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !GENERIC_WORDS.has(w));
-    return new Set(words);
+    return new Set(words.flatMap((w) => (BRAND_OF_COMPANY[w] ? [w, BRAND_OF_COMPANY[w]!] : [w])));
 }
 
 /** A bank category replaces the row's when it says the same, only more precisely (Transport → Transport:Train). */
@@ -328,26 +332,36 @@ export async function ingestTransactions(
                 continue;
             }
             // or as 2-3 entries made before it (tickets of one order scanned one by one): same account, the bank's day
-            // or up to 2 days later, the exact sum, the same name on both sides, and no other way to make that sum
+            // or up to 2 days later, the exact sum, the same name on both sides, and no other way to make that sum.
+            // A part without the name (a regional ticket sold with a KOLEO one) counts when all parts are of one day.
             const bankWords = nameWords(tx.payee, tx.memo, (tx.raw as any)?.creditor?.name);
             const near = others.filter((o) => {
                 if (o.used) return false;
                 const lag = (Date.parse(`${tx.date}T00:00:00Z`) - Date.parse(`${o.date}T00:00:00Z`)) / 86_400_000;
-                if (lag < 0 || lag > 2 || Math.sign(o.amount) !== Math.sign(Number(tx.amount))) return false;
+                return lag >= 0 && lag <= 2 && Math.sign(o.amount) === Math.sign(Number(tx.amount));
+            }).map((o) => {
                 const words = nameWords(...o.members.flatMap((m) => [m.data.payee, m.data.memo, m.splitId.split('###')[0]]));
-                return [...words].some((w) => bankWords.has(w));
+                return Object.assign(o, { named: [...words].some((w) => bankWords.has(w)) });
             });
             const target = Math.round(Number(tx.amount) * 100);
             const cents = (o: (typeof near)[number]) => Math.round(o.amount * 100);
-            const found: Array<typeof near> = [];
+            const allNamed: Array<typeof near> = [];
+            const someNamed: Array<typeof near> = [];
+            const consider = (parts: typeof near) => {
+                const sum = parts.reduce((acc, part) => acc + cents(part), 0);
+                if (sum !== target) return;
+                const named = parts.filter((part) => part.named).length;
+                if (named === parts.length) allNamed.push(parts);
+                else if (named > 0 && parts.every((part) => part.date === parts[0]!.date)) someNamed.push(parts);
+            };
             for (let a = 0; a < near.length; a++) {
                 for (let b = a + 1; b < near.length; b++) {
-                    if (cents(near[a]!) + cents(near[b]!) === target) found.push([near[a]!, near[b]!]);
-                    for (let c = b + 1; c < near.length; c++) {
-                        if (cents(near[a]!) + cents(near[b]!) + cents(near[c]!) === target) found.push([near[a]!, near[b]!, near[c]!]);
-                    }
+                    consider([near[a]!, near[b]!]);
+                    for (let c = b + 1; c < near.length; c++) consider([near[a]!, near[b]!, near[c]!]);
                 }
             }
+            // the name on every part settles it; parts of one day with the name on some only when nothing else fits
+            const found = allNamed.length > 0 ? allNamed : someNamed;
             if (found.length === 1) {
                 for (const part of found[0]!) part.used = true;
                 linkTo(found[0]!.flatMap((part) => part.members), i);

@@ -356,6 +356,28 @@ describe('connector ingest service', () => {
         }
     });
 
+    it('links a transfer to the company behind a brand, with a ticket of one order that does not carry the name', async () => {
+        const acc = { id: 'astarium-account', name: 'Revolut', currency: 'PLN' };
+        await ingestTransactions(db, groupId, 'scan', acc, [
+            { externalId: 'ic', date: '2026-11-26', amount: -39.65, payee: 'Bilet Warszawa Centralna -> Toruń Główny', memo: 'Opłata za przejazd: 39.65 PLN' },
+            { externalId: 'regio', date: '2026-11-26', amount: -4.9, payee: 'Opłata za przejazd', memo: 'Opłata za przejazd: 4.90 PLN' },
+            { externalId: 'kebab', date: '2026-11-25', amount: -4.9, payee: 'Kebab' },
+        ]);
+        await db.execute({ sql: `UPDATE transactions SET split_id = 'KOLEO###' || id WHERE group_id = ? AND account_id = ? AND amount = -39.65`, args: [groupId, acc.id] });
+        await db.execute({ sql: `UPDATE transactions SET split_id = 'POLREGIO###' || id WHERE group_id = ? AND account_id = ? AND payee = 'Opłata za przejazd'`, args: [groupId, acc.id] });
+        const bank = await ingestTransactions(db, groupId, 'enablebanking:test', acc, [
+            { externalId: 'astarium', date: '2026-11-26', amount: -44.55, payee: '', memo: 'To ASTARIUM SPÓŁKA Z OGRANIC', bookingDate: '2026-11-26' },
+        ], { matchExistingDays: 3 });
+        // the KOLEO ticket names the company's brand; the regional ticket of the same day completes the sum, the kebab
+        // of the day before does not count
+        expect(bank.imported).toBe(0);
+        const linked = await db.execute({
+            sql: `SELECT external_id FROM transactions WHERE group_id = ? AND account_id = ? AND data_json LIKE '%enablebanking:test:id:astarium%'`,
+            args: [groupId, acc.id],
+        });
+        expect(linked.rows.map((r: any) => String(r.external_id)).sort()).toEqual(['scan:id:ic', 'scan:id:regio']);
+    });
+
     it('does not link entries made after the bank payment, nor a sum that two sets of entries can make', async () => {
         const acc = { id: 'ambiguous-account', name: 'Ambiguous', currency: 'PLN' };
         await ingestTransactions(db, groupId, 'scan', acc, [

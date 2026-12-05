@@ -24,6 +24,7 @@
     computeAccountsAndReconciliation,
     formatMoney,
     getCurrencyDigits,
+    isTransferCategory,
     isUncategorizedCategory,
     normalizeSearchText,
     parseCategoryAndProject,
@@ -52,6 +53,7 @@
     type SplitLine,
   } from './lib/split';
   import { analyzeReceipt } from './lib/receipt';
+  import { addsCounterpart, transferSide } from './lib/transfer';
   import { createCategorizer, isMeaningfulCategory, type CategorySuggestion } from './lib/categorize';
 
   // --- Core Reactive State (Svelte 5 Runes) ---
@@ -290,6 +292,7 @@
     expiresAt: number | null;
     lastSyncAt: number | null;
     error: string | null;
+    psuType: string | null;
     accounts: Array<{ uid: string; name: string | null; iban: string | null; currency: string | null }>;
   };
   let bankLinks = $state<BankLink[]>([]);
@@ -297,10 +300,13 @@
   const DAY = 24 * 60 * 60 * 1000;
   let bankLinksByAccount = $derived.by(() => {
     const newest = new Map<string, BankLink>();
+    // the consent that feeds the account first, then one that is authorized; otherwise the newest attempt (links
+    // come newest first), so an old abandoned login does not hide a consent that expired after it
+    const rank = (l: BankLink) =>
+      l.status === 'authorized' ? (l.providerAccountId ? 3 : 2) : l.status === 'disabled' ? 0 : 1;
     for (const link of bankLinks) {
-      if (!link.vaulttrackAccountId) continue;
+      if (!link.vaulttrackAccountId || link.status === 'disabled') continue;
       const current = newest.get(link.vaulttrackAccountId);
-      const rank = (l: BankLink) => (l.status === 'authorized' ? 2 : l.status === 'pending' ? 1 : 0);
       if (!current || rank(link) > rank(current)) newest.set(link.vaulttrackAccountId, link);
     }
     return [...newest.values()];
@@ -695,7 +701,7 @@
           aspspName: link.aspspName,
           country: 'PL',
           vaulttrackAccountId: link.vaulttrackAccountId,
-          psuType: 'personal',
+          // no psuType: the backend repeats the kind of login of the last consent, or tries the other after a failure
           validUntilDays: 180,
         }),
       });
@@ -930,6 +936,18 @@
       txFormCategory = txFormSplits[0]?.category ?? '';
       txFormSplits = [];
     }
+    const edited = editingTxId ? appState.transactions[editingTxId] : undefined;
+    if (mode === 'transfer' && edited && !isTransferCategory(edited.category)) {
+      // a row becoming a transfer: an inflow stays on its account as the target side, the other side is added
+      txFormCreateCounterpart = true;
+      txFormTargetAmount = 0;
+      if (edited.amount > 0) {
+        txFormTargetAccountId = edited.accountId;
+        txFormAccountId = visibleAccounts.find((a) => a.id !== edited.accountId)?.id ?? txFormAccountId;
+      } else if (!txFormTargetAccountId || txFormTargetAccountId === txFormAccountId) {
+        txFormTargetAccountId = visibleAccounts.find((a) => a.id !== txFormAccountId)?.id ?? '';
+      }
+    }
     txFormMode = mode;
   }
 
@@ -1053,17 +1071,22 @@
     }
 
     const absAmount = Math.abs(Number(txFormAmount) || 0);
+    const edited = editingTxId ? appState.transactions[editingTxId] : undefined;
+    // a row already on the target account (a bank inflow turned into a transfer) stays there as the inflow
+    const inflowSide =
+      txFormMode === 'transfer' && transferSide(edited, sourceAcc.id, txFormTargetAccountId) === 'target';
+    const rowAcc = inflowSide ? appState.accounts[txFormTargetAccountId]! : sourceAcc;
+    const otherAcc = inflowSide ? sourceAcc : appState.accounts[txFormTargetAccountId];
     const signedAmount =
-      txFormMode === 'income' ? absAmount : -absAmount;
+      txFormMode === 'income' || inflowSide ? absAmount : -absAmount;
 
     let composedCategory = txFormCategory.trim();
     if (txFormMode === 'transfer') {
-      const targetAcc = appState.accounts[txFormTargetAccountId];
-      if (!targetAcc) {
+      if (!otherAcc || otherAcc.id === rowAcc.id) {
         notifyError('Wybierz konto docelowe transferu');
         return;
       }
-      composedCategory = `[${targetAcc.name}]`;
+      composedCategory = `[${otherAcc.name}]`;
     }
     if (txFormProject.trim()) {
       composedCategory = `${composedCategory}/${txFormProject.trim()}`;
@@ -1075,9 +1098,9 @@
       ...(editingTxId ? appState.transactions[editingTxId] : {}),
       splitId: undefined,
       id: txId,
-      account: sourceAcc.name,
-      accountId: sourceAcc.id,
-      amount: roundCurrency(signedAmount, sourceAcc.currency),
+      account: rowAcc.name,
+      accountId: rowAcc.id,
+      amount: roundCurrency(signedAmount, rowAcc.currency),
       date: txFormDate,
       // a new day typed by hand replaces the moment of execution; an untouched day keeps the precise one
       ...((!editingTxId || appState.transactions[editingTxId]?.date !== txFormDate) && {
@@ -1106,22 +1129,25 @@
       }
     }
 
-    // If creating a new transfer and counterpart creation is enabled, add the positive inflow on target account
-    if (!editingTxId && txFormMode === 'transfer' && txFormCreateCounterpart) {
-      const targetAcc = appState.accounts[txFormTargetAccountId];
-      if (targetAcc && targetAcc.id !== sourceAcc.id) {
-        const inflowAmount =
+    // The other side of a new transfer (or of a row that becomes one now): the inflow on the target account,
+    // or the outflow of the source when the edited row is the inflow
+    if (txFormMode === 'transfer' && addsCounterpart(edited, txFormCreateCounterpart)) {
+      if (otherAcc && otherAcc.id !== rowAcc.id) {
+        const otherAmount =
           txFormTargetAmount > 0 ? Number(txFormTargetAmount) : absAmount;
-        let counterCategory = `[${sourceAcc.name}]`;
+        let counterCategory = `[${rowAcc.name}]`;
         if (txFormProject.trim()) {
           counterCategory = `${counterCategory}/${txFormProject.trim()}`;
         }
         const counterTx: Transaction = {
           id: uid(11),
-          account: targetAcc.name,
-          accountId: targetAcc.id,
-          amount: roundCurrency(Math.abs(inflowAmount), targetAcc.currency),
+          account: otherAcc.name,
+          accountId: otherAcc.id,
+          amount: roundCurrency(inflowSide ? -Math.abs(otherAmount) : Math.abs(otherAmount), otherAcc.currency),
           date: txFormDate,
+          executedAtPrecision: 'day',
+          executedAtSource: 'manual',
+          sources: [manualSource()],
           payee: txFormPayee.trim() || undefined,
           category: counterCategory,
           memo: txFormMemo.trim() || undefined,
@@ -2466,7 +2492,11 @@
                         {#if link.status === 'authorized' && days !== null}
                           {days > 0 ? `zgoda jeszcze ${days} dni` : 'zgoda wygasła'}
                         {:else}
-                          {link.status === 'pending' ? 'czeka na logowanie w banku' : 'zgoda wygasła'}
+                          {link.status === 'pending'
+                            ? 'czeka na logowanie w banku'
+                            : link.status === 'error'
+                              ? `logowanie nieudane (${link.error ?? 'błąd banku'}) — następna próba jako ${link.psuType === 'business' ? 'konto osobiste' : 'konto firmowe'}`
+                              : 'zgoda wygasła'}
                         {/if}
                         {#if link.status === 'authorized' && !link.providerAccountId}
                           · bank nie udostępnił konta (przy zgodzie zaznacz rachunek)
@@ -2639,15 +2669,15 @@
               </div>
             </div>
 
-            {#if !editingTxId && txFormMode === 'transfer'}
+            {#if txFormMode === 'transfer' && addsCounterpart(editingTxId ? appState.transactions[editingTxId] : undefined, true)}
               <label class="checkbox-line">
                 <input type="checkbox" bind:checked={txFormCreateCounterpart} />
-                <span>Utwórz automatycznie drugą stronę transferu na koncie docelowym</span>
+                <span>Utwórz automatycznie drugą stronę transferu na drugim koncie</span>
               </label>
               {#if txFormCreateCounterpart}
                 <div class="field">
                   <label for="tx-target-amount">
-                    Kwota na koncie docelowym (0 = taka sama jak źródłowa)
+                    Kwota na drugim koncie (0 = taka sama)
                   </label>
                   <input
                     id="tx-target-amount"
