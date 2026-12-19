@@ -1,4 +1,4 @@
-FROM node:26-alpine AS builder
+FROM node:26.15.1-alpine AS builder
 ENV CI=true
 WORKDIR /app
 # Node 26 no longer ships corepack; pnpm comes from npm, at the version of packageManager in package.json
@@ -9,7 +9,7 @@ RUN pnpm --filter backend build
 # a standalone copy of the backend with only its production dependencies
 RUN pnpm --filter backend deploy --prod --legacy /out
 
-FROM node:26-alpine AS runner
+FROM node:26.15.1-alpine AS runner
 # The runtime needs only node: without npm, yarn and apk a shell in the container cannot install anything
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg \

@@ -120,7 +120,7 @@ VaultTrack uses a unique **Event Sourcing** approach for synchronization, design
 
 ### Versions
 
-*   **Node.js** is the newest LTS wherever we choose it: `engines` in every `package.json` (Vercel takes the version from there), the GitHub Actions workflows and the backend image (`node:26-alpine`). When a new LTS comes out (every October), move all of them together.
+*   **Node.js** is the newest LTS wherever we choose it: `engines` in every `package.json` (Vercel takes the version from there), the GitHub Actions workflows and the backend image (`node:26.15.1-alpine`). When a new LTS comes out (every October), move all of them together.
 *   **`@types/node`** follows that Node major in every package, so the types never offer an API the runtime does not have.
 *   **pnpm** is installed from npm in the Dockerfile at the version of `packageManager`, because Node 25+ no longer ships corepack.
 *   Everything else is on its latest version, except these, which stay behind on purpose:
