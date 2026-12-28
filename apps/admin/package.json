@@ -12,13 +12,13 @@
         "preview": "nuxt preview"
     },
     "devDependencies": {
-        "@nuxt/ui": "^4.13.0",
+        "@nuxt/ui": "^4.13.3",
         "@tailwindcss/vite": "^4.3.5",
-        "@types/node": "^26.6.6",
-        "nuxt": "~4.6.4",
+        "@types/node": "^26.6.12",
+        "nuxt": "~4.7.1",
         "tailwindcss": "^4.3.5",
-        "vue": "^3.5.45",
-        "vue-router": "^5.5.1",
+        "vue": "^3.5.48",
+        "vue-router": "^5.7.7",
         "zod": "^4.6.7"
     },
     "dependencies": {
