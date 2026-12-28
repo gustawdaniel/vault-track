@@ -70,7 +70,7 @@ jobs:
         run: pnpm install
 
       - name: Build Tauri Desktop Apps
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BACKEND_URL: "https://api.vaulttrack.org/api"
