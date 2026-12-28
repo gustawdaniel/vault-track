@@ -682,10 +682,11 @@
   }
 
   // --- AI agents (MCP): keys that open /mcp for this account ---
-  type AgentKey = { id: string; name: string; scope: 'full' | 'read'; prefix: string; createdAt: number; lastUsedAt: number | null };
+  type AgentKey = { id: string; name: string; scope: 'full' | 'read'; prefix: string; createdAt: number; expiresAt: number | null; lastUsedAt: number | null };
   let agentKeys = $state<AgentKey[]>([]);
   let agentKeyName = $state('claude');
   let agentKeyScope = $state<'full' | 'read'>('full');
+  let agentKeyDays = $state<number | null>(null);
   let agentKeyBusy = $state(false);
   let newAgentCommand = $state('');
 
@@ -713,7 +714,7 @@
     if (!agentKeyName.trim() || agentKeyBusy) return;
     agentKeyBusy = true;
     try {
-      const { key } = await agentKeysRequest('POST', '', { name: agentKeyName.trim(), scope: agentKeyScope });
+      const { key } = await agentKeysRequest('POST', '', { name: agentKeyName.trim(), scope: agentKeyScope, days: agentKeyDays });
       const url = `${backendUrl.replace(/\/api$/, '')}/mcp`;
       newAgentCommand = `claude mcp add --transport http vaulttrack ${url} --header "Authorization: Bearer ${key}"`;
       await refreshAgentKeys();
@@ -2550,7 +2551,8 @@
                     <span>
                       <strong>{key.name}</strong> · {key.scope === 'full' ? 'pełny dostęp' : 'tylko odczyt'} ·
                       <code>{key.prefix}…</code> ·
-                      {key.lastUsedAt ? `użyty ${new Date(key.lastUsedAt).toLocaleString('pl-PL')}` : 'nieużyty'}
+                      {key.lastUsedAt ? `użyty ${new Date(key.lastUsedAt).toLocaleString('pl-PL')}` : 'nieużyty'} ·
+                      {#if key.expiresAt === null}bezterminowy{:else if key.expiresAt < Date.now()}<strong>wygasł</strong>{:else}ważny do {new Date(key.expiresAt).toLocaleDateString('pl-PL')}{/if}
                     </span>
                     <button class="btn btn-ghost btn-xs" onclick={() => revokeAgentKey(key)}>Odwołaj</button>
                   </div>
@@ -2560,6 +2562,12 @@
                   <select class="input" aria-label="Zakres dostępu" bind:value={agentKeyScope}>
                     <option value="full">Pełny dostęp</option>
                     <option value="read">Tylko odczyt</option>
+                  </select>
+                  <select class="input" aria-label="Ważność klucza" bind:value={agentKeyDays}>
+                    <option value={null}>Bezterminowo</option>
+                    <option value={30}>30 dni</option>
+                    <option value={90}>90 dni</option>
+                    <option value={365}>Rok</option>
                   </select>
                   <button class="btn btn-secondary btn-xs" type="submit" disabled={agentKeyBusy}>Utwórz klucz</button>
                 </form>

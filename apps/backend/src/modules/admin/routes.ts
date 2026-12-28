@@ -37,7 +37,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
                 const payload = ticket.getPayload();
                 const email = payload?.email || '';
 
-                if (email !== process.env.ADMIN_EMAIL) {
+                if (!email || !payload?.email_verified || email !== process.env.ADMIN_EMAIL) {
                     return reply.code(403).send({ error: 'Access denied. Only specific admin allowed.' });
                 }
 

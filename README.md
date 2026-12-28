@@ -119,8 +119,8 @@ Agents work with an account through the MCP server at `https://api.vaulttrack.or
 claude mcp add --transport http vaulttrack https://api.vaulttrack.org/mcp --header "Authorization: Bearer vt_..."
 ```
 
-*   **One key, one account**: a key opens only the data of the user who made it, and only `/mcp`. The database keeps its hash; revoking it does not touch the 12 words.
-*   **Reading**: `list_accounts`, `reconcile`, `query`, `history`, `bank_status`. `query` runs any `SELECT`, but never on the database, which holds every user: a separate process gets a copy of the user's own rows in memory, without the server's environment, `ATTACH` or extensions, for at most 10 s.
+*   **One key, one account**: a key opens only the data of the user who made it, and only `/mcp`. The database keeps its hash; revoking it does not touch the 12 words. It works until revoked, unless given an expiry, and may make 240 calls a minute.
+*   **Reading**: `list_accounts`, `reconcile`, `query`, `history`, `bank_status`. `query` runs any `SELECT`, but never on the database, which holds every user: a separate process gets a copy of the user's own rows in memory, for at most 10 s. SQLite may only read there (no `ATTACH`, no extensions), and the process itself has no secrets, files, network or programs (Node's permission model).
 *   **Writing** (full access): add, change, delete, split and import transactions; accounts, categories, projects and asserts; connecting and syncing banks. Agents never write SQL: every change is an event, so all devices get it.
 *   **Undo**: every write returns a `batch_id`, and `undo` takes the whole batch back. Statement imports and bank syncs have none.
 

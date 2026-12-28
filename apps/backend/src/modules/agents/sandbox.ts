@@ -3,8 +3,9 @@ import { Client } from '@libsql/client';
 
 /**
  * Any SQL an agent writes, over the data of its own group only. The database holds every group, so the query never
- * touches it: a separate process gets a copy of the group's rows in memory. It has no environment (secrets), may not
- * attach files or load extensions, and is killed when it takes too long.
+ * touches it: a separate process gets a copy of the group's rows in memory. SQLite may only read there (no ATTACH, no
+ * extensions). Should that ever fail, the process itself has no environment (secrets) and Node's permission model
+ * gives it no files, network or programs. It is killed when it takes too long.
  */
 const TABLES: Record<string, string> = {
     accounts: `id, name, type, currency, description, "order", hidden, external_id, data_json`,
@@ -49,11 +50,39 @@ process.stdin.setEncoding('utf8').on('data', (d) => { input += d; }).on('end', (
   process.stdout.write(JSON.stringify(out, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
 });`;
 
-export async function querySandbox(
+// One query at a time for a group and a few in all, so one agent cannot take the memory of the server.
+const MAX_RUNNING = 4;
+const MAX_WAITING = 10;
+const queues = new Map<string, { last: Promise<unknown>; waiting: number }>();
+let running = 0;
+
+export async function querySandbox(db: Client, groupId: string, sql: string, timeoutMs = TIMEOUT_MS) {
+    const queue = queues.get(groupId) ?? { last: Promise.resolve(), waiting: 0 };
+    if (queue.waiting >= MAX_WAITING) throw new Error('Too many queries at once, wait for the running ones');
+    queues.set(groupId, queue);
+    queue.waiting++;
+    const result = queue.last.then(async () => {
+        if (running >= MAX_RUNNING) throw new Error('The server is busy, try again in a few seconds');
+        running++;
+        try {
+            return await run(db, groupId, sql, timeoutMs);
+        } finally {
+            running--;
+        }
+    });
+    queue.last = result.catch(() => undefined);
+    try {
+        return await result;
+    } finally {
+        if (--queue.waiting === 0) queues.delete(groupId);
+    }
+}
+
+async function run(
     db: Client,
     groupId: string,
     sql: string,
-    timeoutMs = TIMEOUT_MS,
+    timeoutMs: number,
 ): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
     const tables: Record<string, { columns: string[]; rows: unknown[][] }> = {};
     for (const [name, columns] of Object.entries(TABLES)) {
@@ -64,7 +93,7 @@ export async function querySandbox(
     tables.exchange_rates = { columns: rates.columns, rows: rates.rows.map((row) => [row[0], row[1], row[2]]) };
 
     const output = await new Promise<string>((resolve, reject) => {
-        const child = spawn(process.execPath, ['--max-old-space-size=256', '-e', CHILD], {
+        const child = spawn(process.execPath, ['--permission', '--max-old-space-size=256', '-e', CHILD], {
             env: {},
             stdio: ['pipe', 'pipe', 'ignore'],
         });
