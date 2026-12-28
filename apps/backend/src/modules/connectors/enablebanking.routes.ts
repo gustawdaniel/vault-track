@@ -151,9 +151,14 @@ function parseAccounts(value: unknown): EnableBankingAccount[] {
     }
 }
 
+/** Text from the address or from a bank, safe inside HTML. */
+export function escapeHtml(text: unknown): string {
+    return String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 function successPage(accounts: EnableBankingAccount[]): string {
     const rows = accounts
-        .map((account) => `<li>${account.name || 'Account'} — ${getAccountIban(account) || account.uid} (${account.currency || '?'})</li>`)
+        .map((account) => `<li>${escapeHtml(account.name || 'Account')} — ${escapeHtml(getAccountIban(account) || account.uid)} (${escapeHtml(account.currency || '?')})</li>`)
         .join('');
 
     return `<!doctype html>
@@ -297,7 +302,7 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
                 }
                 if (wantsHtml) {
                     return reply.type('text/html').send(
-                        `<h1>Authorization failed</h1><p>${message}</p>`,
+                        `<h1>Authorization failed</h1><p>${escapeHtml(message)}</p>`,
                     );
                 }
                 return reply.code(400).send({ error: message });

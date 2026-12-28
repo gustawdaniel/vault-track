@@ -102,6 +102,23 @@ describe('MCP for agents', () => {
         expect((await rpc(temporary, 'tools/list', {})).statusCode).toBe(401);
     });
 
+    it('a key expires, and one that calls too often waits', async () => {
+        const headers = { 'x-sync-group-id': 'limits' };
+        const { id, key } = (await app.inject({ method: 'POST', url: '/api/agents/keys', headers, payload: { name: 'x', scope: 'read', days: 90 } })).json();
+        const { keys } = (await app.inject({ url: '/api/agents/keys', headers })).json();
+        expect(Math.round((keys[0].expiresAt - Date.now()) / 86_400_000)).toBe(90);
+        const unlimited = (await app.inject({ url: '/api/agents/keys', headers: { 'x-sync-group-id': 'me' } })).json().keys;
+        expect(unlimited.every((k: any) => k.expiresAt === null)).toBe(true); // unless asked
+        const { CALLS_PER_MINUTE } = await import('./routes');
+        const codes: number[] = [];
+        for (let i = 0; i <= CALLS_PER_MINUTE; i++) codes.push((await app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${key}`, 'content-type': 'text/x-nothing' }, payload: 'x' })).statusCode);
+        expect(codes.at(-2)).toBe(415); // authorized, then refused for its body
+        expect(codes.at(-1)).toBe(429);
+        expect((await rpc(mine, 'tools/list', {})).statusCode).toBe(200); // other keys are not affected
+        await db.execute({ sql: `UPDATE agent_keys SET expires_at = ? WHERE id = ?`, args: [Date.now() - 1, id] });
+        expect((await rpc(key, 'tools/list', {})).statusCode).toBe(401);
+    });
+
     it('a read key has no tool that writes', async () => {
         const { tools } = (await rpc(readOnly, 'tools/list', {})).body.result;
         expect(tools.map((t: any) => t.name).sort()).toEqual(['bank_status', 'history', 'list_accounts', 'query', 'reconcile']);
@@ -139,6 +156,9 @@ describe('MCP for agents', () => {
         expect(await sql(mine, 'SELECT count(*) AS n FROM transactions')).toEqual([{ n: 2 }]);
         const endless = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n';
         await expect(sandbox(db, 'me', endless, 500)).rejects.toThrow(/longer than/);
+        // a flood of queries is refused, and what was accepted still answers
+        const flood = await Promise.allSettled(Array.from({ length: 14 }, () => sandbox(db, 'me', 'SELECT 1 AS x')));
+        expect(flood.filter((r) => r.status === 'fulfilled')).toHaveLength(10);
     });
 
     it('ids of another group are not found by any tool', async () => {
