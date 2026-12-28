@@ -345,13 +345,17 @@ export async function executeInChunks(db: Client, statements: InStatement[], chu
  * Fetches the materialized state snapshot for a group_id directly from relational tables.
  */
 export async function getMaterializedSnapshot(db: Client, groupId: string) {
-    const [accRes, txRes, catRes, projRes, assertRes, maxEventRes] = await Promise.all([
+    // Read before the tables: an event written meanwhile is then pulled again, never missed.
+    const cursorRes = await db.execute({
+        sql: `SELECT MAX(rowid) as max_row, MAX(timestamp) as max_ts FROM events WHERE group_id = ?`,
+        args: [groupId],
+    });
+    const [accRes, txRes, catRes, projRes, assertRes] = await Promise.all([
         db.execute({ sql: `SELECT data_json, "order" FROM accounts WHERE group_id = ? ORDER BY "order" ASC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM transactions WHERE group_id = ? ORDER BY date DESC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM categories WHERE group_id = ? ORDER BY "order" ASC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM projects WHERE group_id = ?`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM asserts WHERE group_id = ? ORDER BY date DESC`, args: [groupId] }),
-        db.execute({ sql: `SELECT MAX(timestamp) as max_ts FROM events WHERE group_id = ?`, args: [groupId] }),
     ]);
 
     const accounts = accRes.rows.map((r: any) => {
@@ -363,7 +367,8 @@ export async function getMaterializedSnapshot(db: Client, groupId: string) {
     const categories = catRes.rows.map((r: any) => JSON.parse(r.data_json as string));
     const projects = projRes.rows.map((r: any) => JSON.parse(r.data_json as string));
     const asserts = assertRes.rows.map((r: any) => JSON.parse(r.data_json as string));
-    const timestamp = Number(maxEventRes.rows[0]?.max_ts || 0);
+    const timestamp = Number(cursorRes.rows[0]?.max_ts || 0);
+    const cursor = Number(cursorRes.rows[0]?.max_row || 0);
 
     return {
         accounts,
@@ -372,6 +377,8 @@ export async function getMaterializedSnapshot(db: Client, groupId: string) {
         projects,
         asserts,
         timestamp,
+        /** the last event the snapshot contains; pull continues after it */
+        cursor,
     };
 }
 
@@ -406,6 +413,20 @@ export async function filterNewEvents(
     }
 
     return events.filter((event) => !existing.has(event.eventId));
+}
+
+/**
+ * Connectors build event ids from the entity, so writing again something that was deleted meanwhile repeats an id.
+ * The log ignores a repeated id while the SQL tables take the change, and the devices never hear of it: give such
+ * an event an id of its own.
+ */
+export async function withUnusedEventIds<T extends { eventId: string; timestamp: number }>(
+    db: Client,
+    groupId: string,
+    events: T[],
+): Promise<T[]> {
+    const unused = new Set((await filterNewEvents(db, groupId, events as any)).map((event) => event.eventId));
+    return events.map((event) => (unused.has(event.eventId) ? event : { ...event, eventId: `${event.eventId}:${event.timestamp}` }));
 }
 
 /**

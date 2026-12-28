@@ -15,6 +15,10 @@ import {
 const syncEventEmitter = new EventEmitter();
 syncEventEmitter.setMaxListeners(1000);
 
+// Encrypted events of the first version are not readable. Leave them out in SQL, before LIMIT: a page is short only
+// at the end of the log, and clients stop at a short page.
+const READABLE = `substr(ltrim(payload), 1, 1) = '{'`;
+
 export async function syncRoutes(fastify: FastifyInstance) {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
@@ -33,31 +37,27 @@ export async function syncRoutes(fastify: FastifyInstance) {
         const result = cursor > 0
             ? await db.execute({
                 sql: `SELECT rowid as id, event_id, device_id, counter, timestamp, payload FROM events
-                      WHERE group_id = ? AND rowid > ?
+                      WHERE group_id = ? AND rowid > ? AND ${READABLE}
                       ORDER BY rowid ASC
                       LIMIT 2000`,
                 args: [groupId, cursor],
             })
             : await db.execute({
                 sql: `SELECT rowid as id, event_id, device_id, counter, timestamp, payload FROM events
-                      WHERE group_id = ? AND timestamp >= ?
+                      WHERE group_id = ? AND timestamp >= ? AND ${READABLE}
                       ORDER BY timestamp ASC, counter ASC
                       LIMIT 2000`,
                 args: [groupId, since],
             });
 
-        return result.rows
-            .filter((row: any) =>
-                typeof row.payload === 'string' && row.payload.trim().startsWith('{'),
-            )
-            .map((row: any) => ({
-                serverRowId: Number(row.id),
-                eventId: row.event_id as string,
-                deviceId: row.device_id as string,
-                counter: Number(row.counter ?? 0),
-                timestamp: Number(row.timestamp),
-                payload: row.payload as string,
-            }));
+        return result.rows.map((row: any) => ({
+            serverRowId: Number(row.id),
+            eventId: row.event_id as string,
+            deviceId: row.device_id as string,
+            counter: Number(row.counter ?? 0),
+            timestamp: Number(row.timestamp),
+            payload: row.payload as string,
+        }));
     };
 
     // Pull events (plaintext JSON).
@@ -244,6 +244,7 @@ export async function syncRoutes(fastify: FastifyInstance) {
                         projects: z.array(z.any()),
                         asserts: z.array(z.any()),
                         timestamp: z.number(),
+                        cursor: z.number(),
                     }),
                     400: z.object({ error: z.string() }),
                     500: z.object({ error: z.string() }),
