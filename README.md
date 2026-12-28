@@ -111,6 +111,19 @@ VaultTrack uses a unique **Event Sourcing** approach for synchronization, design
     *   **Snapshot**: A new device (or "Odśwież z serwera") first pushes what it has not sent, then loads the state from the backend's SQL tables and continues from the event the snapshot ends at.
 4.  **Idempotency**: All writes are idempotent, preventing duplicate data issues even with unstable network connections.
 
+### AI agents (MCP)
+
+Agents work with an account through the MCP server at `https://api.vaulttrack.org/mcp` (stateless streamable HTTP). Make a key in the app (Sync tab, "Agenci AI"), with full or read-only access, and add it, e.g. to Claude Code:
+
+```bash
+claude mcp add --transport http vaulttrack https://api.vaulttrack.org/mcp --header "Authorization: Bearer vt_..."
+```
+
+*   **One key, one account**: a key opens only the data of the user who made it, and only `/mcp`. The database keeps its hash; revoking it does not touch the 12 words.
+*   **Reading**: `list_accounts`, `reconcile`, `query`, `history`, `bank_status`. `query` runs any `SELECT`, but never on the database, which holds every user: a separate process gets a copy of the user's own rows in memory, without the server's environment, `ATTACH` or extensions, for at most 10 s.
+*   **Writing** (full access): add, change, delete, split and import transactions; accounts, categories, projects and asserts; connecting and syncing banks. Agents never write SQL: every change is an event, so all devices get it.
+*   **Undo**: every write returns a `batch_id`, and `undo` takes the whole batch back. Statement imports and bank syncs have none.
+
 ### Directory Structure
 
 *   `apps/svelte`: **Main application** (Svelte 5 + Vite), deployed to Vercel at https://www.vaulttrack.org. All new work goes here.

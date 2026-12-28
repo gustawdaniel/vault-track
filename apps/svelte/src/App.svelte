@@ -675,8 +675,72 @@
       connectorStatus = data.connectors || [];
       connectorStatusError = null;
       await refreshBankLinks();
+      await refreshAgentKeys();
     } catch (e: any) {
       connectorStatusError = e.message;
+    }
+  }
+
+  // --- AI agents (MCP): keys that open /mcp for this account ---
+  type AgentKey = { id: string; name: string; scope: 'full' | 'read'; prefix: string; createdAt: number; lastUsedAt: number | null };
+  let agentKeys = $state<AgentKey[]>([]);
+  let agentKeyName = $state('claude');
+  let agentKeyScope = $state<'full' | 'read'>('full');
+  let agentKeyBusy = $state(false);
+  let newAgentCommand = $state('');
+
+  async function agentKeysRequest(method: 'GET' | 'POST' | 'DELETE', path = '', body?: object) {
+    const response = await fetch(`${backendUrl}/agents/keys${path}`, {
+      method,
+      headers: { 'x-sync-group-id': derivedGroupId, ...(body && { 'content-type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  async function refreshAgentKeys() {
+    if (!derivedGroupId) return;
+    try {
+      agentKeys = (await agentKeysRequest('GET')).keys;
+    } catch (e: any) {
+      addSyncLog(`Klucze agentów: ${e.message}`);
+    }
+  }
+
+  async function createAgentKey(e: Event) {
+    e.preventDefault();
+    if (!agentKeyName.trim() || agentKeyBusy) return;
+    agentKeyBusy = true;
+    try {
+      const { key } = await agentKeysRequest('POST', '', { name: agentKeyName.trim(), scope: agentKeyScope });
+      const url = `${backendUrl.replace(/\/api$/, '')}/mcp`;
+      newAgentCommand = `claude mcp add --transport http vaulttrack ${url} --header "Authorization: Bearer ${key}"`;
+      await refreshAgentKeys();
+    } catch (e: any) {
+      notifyError(`Nie udało się utworzyć klucza: ${e.message}`);
+    } finally {
+      agentKeyBusy = false;
+    }
+  }
+
+  async function revokeAgentKey(key: AgentKey) {
+    if (!confirm(`Odwołać klucz „${key.name}”? Agent od razu straci dostęp.`)) return;
+    try {
+      await agentKeysRequest('DELETE', `/${key.id}`);
+      newAgentCommand = '';
+      await refreshAgentKeys();
+    } catch (e: any) {
+      notifyError(`Nie udało się odwołać klucza: ${e.message}`);
+    }
+  }
+
+  async function copyAgentCommand() {
+    try {
+      await navigator.clipboard.writeText(newAgentCommand);
+      notify('Skopiowano polecenie');
+    } catch {
+      notify('Zaznacz polecenie i skopiuj ręcznie');
     }
   }
 
@@ -1443,6 +1507,8 @@
     qrDataUrl = '';
     connectorStatus = [];
     connectorStatusError = null;
+    agentKeys = [];
+    newAgentCommand = '';
     addSyncLog('Rozłączono synchronizację.');
     notify('Rozłączono synchronizację');
   }
@@ -2471,12 +2537,40 @@
 
             <div class="conn-card">
               <div class="conn-title">
-                <span class="conn-dot planned"></span>
-                <strong>MCP Server (LLM Native Interface)</strong>
+                <span class="conn-dot {agentKeys.length > 0 ? 'active' : 'ready'}"></span>
+                <strong>Agenci AI (MCP)</strong>
               </div>
               <p>
-                W planie: narzędzia SQL i mutacje po nagłówku <code>X-Sync-Group-ID</code> (zapytania analityczne, kategoryzacja wsadowa, uzgadnianie assertów).
+                Klucz daje agentowi dostęp tylko do Twoich danych. Możesz go odwołać w każdej chwili, bez zmiany 12 słów.
               </p>
+              {#if derivedGroupId}
+                {#each agentKeys as key (key.id)}
+                  <div class="connector-run">
+                    <span class="conn-dot active"></span>
+                    <span>
+                      <strong>{key.name}</strong> · {key.scope === 'full' ? 'pełny dostęp' : 'tylko odczyt'} ·
+                      <code>{key.prefix}…</code> ·
+                      {key.lastUsedAt ? `użyty ${new Date(key.lastUsedAt).toLocaleString('pl-PL')}` : 'nieużyty'}
+                    </span>
+                    <button class="btn btn-ghost btn-xs" onclick={() => revokeAgentKey(key)}>Odwołaj</button>
+                  </div>
+                {/each}
+                <form class="agent-key-form" onsubmit={createAgentKey}>
+                  <input class="input" aria-label="Nazwa agenta" maxlength="60" required bind:value={agentKeyName} />
+                  <select class="input" aria-label="Zakres dostępu" bind:value={agentKeyScope}>
+                    <option value="full">Pełny dostęp</option>
+                    <option value="read">Tylko odczyt</option>
+                  </select>
+                  <button class="btn btn-secondary btn-xs" type="submit" disabled={agentKeyBusy}>Utwórz klucz</button>
+                </form>
+                {#if newAgentCommand}
+                  <p>Skopiuj teraz, klucz nie pokaże się drugi raz:</p>
+                  <code class="agent-command mono">{newAgentCommand}</code>
+                  <button class="btn btn-secondary btn-xs" onclick={copyAgentCommand}>Kopiuj</button>
+                {/if}
+              {:else}
+                <p>Najpierw podłącz klucz synchronizacji.</p>
+              {/if}
             </div>
 
             <div class="conn-card">
@@ -3245,6 +3339,22 @@
     color: var(--text-primary);
   }
 
+  .agent-key-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .agent-key-form .input {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+  .agent-command {
+    display: block;
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
   .assert-badge {
     font-size: 11px;
     padding: 2px 6px;
