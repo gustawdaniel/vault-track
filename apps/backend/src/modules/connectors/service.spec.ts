@@ -11,6 +11,7 @@ import {
     upsertConnectorAssert,
     ensureMonthEndAssert,
 } from './service';
+import { buildEventMaterializeStatements, executeInChunks } from '../sync/materializer';
 
 describe('connector ingest service', () => {
     let db: Client;
@@ -273,6 +274,31 @@ describe('connector ingest service', () => {
         });
         expect(rows.rows).toHaveLength(1);
         expect(Number((rows.rows[0] as any).value)).toBe(5000);
+    });
+
+    it('writes a new event when something deleted comes back, so the devices hear of it', async () => {
+        const readable = async (id: string) => (await db.execute({
+            sql: `SELECT json_extract(payload, '$.type') AS type FROM events WHERE group_id = ? AND json_extract(payload, '$.payload.id') = ? ORDER BY rowid`,
+            args: [groupId, id],
+        })).rows.map((row: any) => String(row.type));
+        const remove = (type: string, id: string) => executeInChunks(db, buildEventMaterializeStatements(groupId, [
+            { eventId: `delete:${id}`, deviceId: 'web-1', counter: 1, timestamp: Date.now(), type, payload: { id } },
+        ]));
+
+        const input = { accountId: account.id, date: '2026-09-30', value: 12.5 };
+        const { id } = await upsertConnectorAssert(db, groupId, 'again', input);
+        await upsertConnectorAssert(db, groupId, 'again', input);
+        expect(await readable(id)).toEqual(['ASSERT_CREATED']); // the same value writes nothing
+        await remove('ASSERT_DELETED', id);
+        await upsertConnectorAssert(db, groupId, 'again', input);
+        expect(await readable(id)).toEqual(['ASSERT_CREATED', 'ASSERT_DELETED', 'ASSERT_CREATED']);
+
+        const acc = { id: 'again-account', name: 'Again', currency: 'PLN' };
+        const payment = [{ externalId: 'z1', date: '2026-09-20', amount: -5 }];
+        const [txId] = (await ingestTransactions(db, groupId, 'again', acc, payment)).transactionIds;
+        await remove('TRANSACTION_DELETED', txId!);
+        await ingestTransactions(db, groupId, 'again', acc, payment);
+        expect(await readable(txId!)).toEqual(['TRANSACTION_ADDED', 'TRANSACTION_DELETED', 'TRANSACTION_ADDED']);
     });
 
     it('puts one assert on the last day of the finished month, from the current balance minus later bookings', async () => {

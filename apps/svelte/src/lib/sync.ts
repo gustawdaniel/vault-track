@@ -1,5 +1,5 @@
 import { withDates } from './dates';
-import { openDB, type IDBPDatabase } from 'idb';
+import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import { uid } from 'uid';
 import type {
   Account,
@@ -141,11 +141,48 @@ function announceLocalChange(): void {
   channel.close();
 }
 
+type WriteTx = IDBPTransaction<unknown, string[], 'readwrite'>;
+
+/**
+ * Events, the state built from them and the sync cursors are written in one transaction. A phone can kill the tab at
+ * any moment: with separate writes the events could be stored without the state, and were then skipped as already
+ * known for good. The state is read from the database inside the transaction, so tabs do not overwrite each other.
+ */
+async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>): Promise<T> {
+  const db = await getDB();
+  const tx = db.transaction(['events', 'meta'], 'readwrite');
+  try {
+    const result = await work(tx);
+    await tx.done;
+    return result;
+  } catch (e) {
+    tx.done.catch(() => {}); // the abort is reported by the error below
+    try {
+      tx.abort();
+    } catch {
+      // already aborted
+    }
+    throw e;
+  }
+}
+
+async function storedState(tx: WriteTx, fallback: AppState): Promise<AppState> {
+  const cached = await tx.objectStore('meta').get('snapshot');
+  return (cached?.value as AppState | undefined) ?? plain(fallback);
+}
+
+/** A copy without any proxy wrapper, which IndexedDB cannot store. */
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function byTime(a: AppEvent, b: AppEvent): number {
+  return a.timestamp - b.timestamp || a.counter - b.counter;
+}
+
 export async function saveSnapshotCache(state: AppState): Promise<void> {
   const db = await getDB();
-  // Strip any proxy wrapper
-  const raw = JSON.parse(JSON.stringify(state));
-  await db.put('meta', { key: 'snapshot', value: raw });
+  await db.put('meta', { key: 'snapshot', value: plain(state) });
   announceLocalChange();
 }
 
@@ -160,7 +197,7 @@ export async function loadInitialState(): Promise<{ state: AppState; eventCount:
 
   if (eventCount > 0) {
     const allEvents = (await db.getAll('events')) as AppEvent[];
-    allEvents.sort((a, b) => a.timestamp - b.timestamp || a.counter - b.counter);
+    allEvents.sort(byTime);
     const state = createEmptyState();
     for (const ev of allEvents) {
       applyEventMutable(state, ev);
@@ -191,19 +228,17 @@ export async function recordEvents(
     payload: JSON.parse(JSON.stringify(item.payload)),
   }));
 
-  const db = await getDB();
-  const tx = db.transaction('events', 'readwrite');
-  for (const ev of events) {
-    tx.store.put(ev);
-  }
-  await tx.done;
-
-  for (const ev of events) {
-    applyEventMutable(currentState, ev);
-  }
-
-  await saveSnapshotCache(currentState);
-  return { nextState: currentState, events };
+  const nextState = await writeAtomically(async (tx) => {
+    const state = await storedState(tx, currentState);
+    for (const ev of events) {
+      void tx.objectStore('events').put(ev);
+      applyEventMutable(state, ev);
+    }
+    await tx.objectStore('meta').put({ key: 'snapshot', value: state });
+    return state;
+  });
+  announceLocalChange();
+  return { nextState, events };
 }
 
 export async function importBackupIntoLocalDB(backup: {
@@ -305,19 +340,17 @@ export async function importBackupIntoLocalDB(backup: {
     });
   }
 
-  const db = await getDB();
-  const tx = db.transaction('events', 'readwrite');
-  for (const ev of events) {
-    tx.store.put(ev);
-  }
-  await tx.done;
-
   const state = createEmptyState();
-  for (const ev of events) {
-    applyEventMutable(state, ev);
-  }
-  await saveSnapshotCache(state);
+  await writeAtomically(async (tx) => {
+    for (const ev of events) {
+      void tx.objectStore('events').put(ev);
+      applyEventMutable(state, ev);
+    }
+    await tx.objectStore('meta').put({ key: 'snapshot', value: state });
+  });
+  announceLocalChange();
 
+  const db = await getDB();
   const count = await db.count('events');
   return { state, eventCount: count };
 }
@@ -329,48 +362,53 @@ export async function clearAllLocalData(): Promise<AppState> {
   await db.delete('meta', 'lastPushedTimestamp');
   await db.delete('meta', 'lastServerTimestamp');
   await db.delete('meta', 'lastServerRowId');
+  await db.delete('meta', REBUILT_KEY);
   announceLocalChange();
   return createEmptyState();
 }
 
 /**
- * Fast first sync: the backend materializes every transaction into SQL tables,
- * so a fresh browser can load the whole state in one request instead of pulling
- * the entire event log page by page.
+ * Set once the local state was built from the server snapshot by this version. Missing on a new device, and on devices
+ * whose state may have lost events before writes were atomic: both load the snapshot on their next sync.
  */
-export async function bootstrapFromSnapshot(
+const REBUILT_KEY = 'rebuiltFromSnapshot';
+
+/** The next sync replaces the local state with the server snapshot, after pushing what was not sent yet. */
+export async function requestRebuild(): Promise<void> {
+  const db = await getDB();
+  await db.delete('meta', REBUILT_KEY);
+}
+
+/**
+ * The backend materializes every event into SQL tables, so the whole state comes in one request instead of paging
+ * through the event log. Null when the server has nothing for this group.
+ */
+async function fetchSnapshot(
   backendUrl: string,
   groupId: string,
-): Promise<{ state: AppState; timestamp: number } | null> {
-  const db = await getDB();
+): Promise<{ state: AppState; timestamp: number; cursor: number } | null> {
   const response = await fetch(`${backendUrl}/sync/snapshot`, {
     headers: { 'X-Sync-Group-ID': groupId },
   });
-  if (!response.ok) return null;
+  if (!response.ok) throw new Error(`Sync snapshot failed: ${response.status} ${response.statusText}`);
 
   const snapshot = await response.json();
-  const state: AppState = {
-    accounts: Object.fromEntries(
-      ((snapshot.accounts || []) as Account[]).map((item) => [item.id, item]),
-    ),
-    transactions: Object.fromEntries(
-      ((snapshot.transactions || []) as Transaction[]).map((item) => [item.id, withDates(item)]),
-    ),
-    categories: Object.fromEntries(
-      ((snapshot.categories || []) as PersistedCategory[]).map((item) => [item.id, item]),
-    ),
-    projects: Object.fromEntries(
-      ((snapshot.projects || []) as PersistedProject[]).map((item) => [item.id, item]),
-    ),
-    asserts: Object.fromEntries(
-      ((snapshot.asserts || []) as Assert[]).map((item) => [item.id, item]),
-    ),
+  if (!snapshot.accounts?.length) return null;
+  const byId = <T extends { id: string }>(items: T[] | undefined): Record<string, T> =>
+    Object.fromEntries((items || []).map((item) => [item.id, item]));
+  return {
+    state: {
+      accounts: byId<Account>(snapshot.accounts),
+      transactions: byId<Transaction>(
+        ((snapshot.transactions || []) as Transaction[]).map((item) => withDates(item)),
+      ),
+      categories: byId<PersistedCategory>(snapshot.categories),
+      projects: byId<PersistedProject>(snapshot.projects),
+      asserts: byId<Assert>(snapshot.asserts),
+    },
+    timestamp: Number(snapshot.timestamp || 0),
+    cursor: Number(snapshot.cursor || 0),
   };
-
-  const timestamp = Number(snapshot.timestamp || Date.now());
-  await saveSnapshotCache(state);
-  await db.put('meta', { key: 'lastServerTimestamp', value: timestamp });
-  return { state, timestamp };
 }
 
 /** Page size of `/sync/pull` on the backend. */
@@ -399,34 +437,22 @@ export async function syncWithBackend(
   groupId: string,
   currentState: AppState,
   wait = false,
-): Promise<{ state: AppState; pushed: number; pulled: number; eventCount: number }> {
+): Promise<{ state: AppState; pushed: number; pulled: number; eventCount: number; rebuilt: boolean }> {
   const db = await getDB();
-  const lastPushedMeta = await db.get('meta', 'lastPushedTimestamp');
-  const lastServerMeta = await db.get('meta', 'lastServerTimestamp');
+  const meta = async (key: string) => (await db.get('meta', key))?.value;
+  const lastPushed = Number((await meta('lastPushedTimestamp')) || 0);
 
-  const lastPushed = Number(lastPushedMeta?.value || 0);
-  let lastServer = Number(lastServerMeta?.value || 0);
-  let pulled = 0;
-
-  const allLocalEvents = (await db.getAll('events')) as AppEvent[];
-  const toPush = allLocalEvents.filter((e) => e.timestamp > lastPushed);
-
-  // Fresh device: bootstrap from the materialized SQL snapshot in one request
-  // instead of paging through the entire event log.
-  if (lastServer === 0 && allLocalEvents.length === 0) {
-    const boot = await bootstrapFromSnapshot(backendUrl, groupId);
-    if (boot) {
-      currentState = boot.state;
-      lastServer = boot.timestamp;
-      pulled += Object.keys(boot.state.transactions).length;
-    }
-  }
+  // Only this device's own events: pulled ones are on the server already, and their timestamps (another clock) must
+  // not move the push cursor past an own event.
+  const deviceId = await getDeviceId();
+  const unsent = (after: number, events: AppEvent[]) =>
+    events.filter((e) => e.deviceId === deviceId && e.timestamp > after).sort(byTime);
+  const toPush = unsent(lastPushed, await db.getAllFromIndex('events', 'by-timestamp', IDBKeyRange.lowerBound(lastPushed, true)));
 
   let pushed = 0;
   if (toPush.length > 0) {
     // Push in chunks of 1000 events
     const CHUNK = 1000;
-    let allOk = true;
     for (let i = 0; i < toPush.length; i += CHUNK) {
       const slice = toPush.slice(i, i + CHUNK).map((e) => ({
         eventId: e.eventId,
@@ -446,27 +472,23 @@ export async function syncWithBackend(
         body: JSON.stringify({ events: slice }),
       });
 
-      if (!res.ok) {
-        allOk = false;
-        throw new Error(`Sync push failed: ${res.status} ${res.statusText}`);
-      }
+      if (!res.ok) throw new Error(`Sync push failed: ${res.status} ${res.statusText}`);
       pushed += slice.length;
     }
 
-    if (allOk) {
-      const maxPushedTs = Math.max(...toPush.map((e) => e.timestamp));
-      await db.put('meta', { key: 'lastPushedTimestamp', value: maxPushedTs });
-    }
+    await db.put('meta', { key: 'lastPushedTimestamp', value: toPush[toPush.length - 1]!.timestamp });
   }
+
+  // After the push, so the snapshot already contains what this device had not sent.
+  const snapshot = (await meta(REBUILT_KEY)) ? null : await fetchSnapshot(backendUrl, groupId);
 
   // Pull new events from backend. The server returns at most PULL_PAGE events per request, so keep pulling until
   // a page comes back short. Prefer the server row cursor (`cursor`, exclusive): it is assigned by the server, so it
   // neither re-sends the last event nor depends on device clocks. The timestamp cursor (`since`, inclusive) is only
-  // used until we have seen a row id - fresh devices and data from before the row cursor was tracked.
-  const localIds = new Set(allLocalEvents.map((e) => e.eventId));
-  const newRemoteEvents: AppEvent[] = [];
-  let maxRemoteTs = lastServer;
-  let maxRowId = Number((await db.get('meta', 'lastServerRowId'))?.value || 0);
+  // used until we have seen a row id.
+  const remoteEvents: AppEvent[] = [];
+  let maxRemoteTs = snapshot ? snapshot.timestamp : Number((await meta('lastServerTimestamp')) || 0);
+  let maxRowId = snapshot ? snapshot.cursor : Number((await meta('lastServerRowId')) || 0);
 
   for (let page = 0; ; page++) {
     const since = maxRemoteTs;
@@ -491,9 +513,7 @@ export async function syncWithBackend(
         maxRowId = raw.serverRowId;
       }
       const ev = parseRemoteEvent(raw);
-      if (!ev || localIds.has(ev.eventId)) continue;
-      localIds.add(ev.eventId);
-      newRemoteEvents.push(ev);
+      if (ev) remoteEvents.push(ev);
     }
 
     // A short page is the last one. A full page that did not move the cursor (more than a page of events with
@@ -502,31 +522,35 @@ export async function syncWithBackend(
     if (rowCursor > 0 ? maxRowId === rowCursor : maxRemoteTs === since) break;
   }
 
-  if (newRemoteEvents.length > 0) {
-    const tx = db.transaction('events', 'readwrite');
-    for (const ev of newRemoteEvents) {
-      tx.store.put(ev);
-      applyEventMutable(currentState, ev);
+  const base = snapshot?.state ?? currentState;
+  const result = await writeAtomically(async (tx) => {
+    const events = tx.objectStore('events');
+    const metaStore = tx.objectStore('meta');
+    const state = snapshot ? base : await storedState(tx, base);
+    let pulled = snapshot ? Object.keys(snapshot.state.transactions).length : 0;
+
+    // Everything in the order of the server log, this device's own events too: the last one on the server wins here
+    // as well, also when another device changed the same entry in between.
+    for (const ev of remoteEvents) {
+      if ((await events.getKey(ev.eventId)) === undefined) pulled++;
+      void events.put(ev);
+      applyEventMutable(state, ev);
     }
-    await tx.done;
-    await saveSnapshotCache(currentState);
-  }
+    if (snapshot || remoteEvents.length > 0) {
+      // Changes made here during this sync are not on the server yet; they stay on top.
+      const pushedUntil = Number((await metaStore.get('lastPushedTimestamp'))?.value || 0);
+      const later = await events.index('by-timestamp').getAll(IDBKeyRange.lowerBound(pushedUntil, true));
+      for (const ev of unsent(pushedUntil, later)) applyEventMutable(state, ev);
+      void metaStore.put({ key: 'snapshot', value: state });
+      void metaStore.put({ key: 'lastServerTimestamp', value: maxRemoteTs });
+      void metaStore.put({ key: 'lastServerRowId', value: maxRowId });
+    }
+    if (snapshot) void metaStore.put({ key: REBUILT_KEY, value: true });
+    return { state, pulled, eventCount: await events.count() };
+  });
 
-  if (maxRemoteTs > lastServer) {
-    await db.put('meta', { key: 'lastServerTimestamp', value: maxRemoteTs });
-  }
-  if (maxRowId > 0) {
-    await db.put('meta', { key: 'lastServerRowId', value: maxRowId });
-  }
-
-  pulled += newRemoteEvents.length;
-  const totalEvents = await db.count('events');
-  return {
-    state: currentState,
-    pushed,
-    pulled,
-    eventCount: totalEvents,
-  };
+  if (snapshot || remoteEvents.length > 0) announceLocalChange();
+  return { ...result, pushed, rebuilt: snapshot !== null };
 }
 
 /**

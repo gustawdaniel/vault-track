@@ -3,7 +3,7 @@ import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { startOfDay } from '../modules/sync/dates';
-import { buildEventMaterializeStatements, executeInChunks } from '../modules/sync/materializer';
+import { buildEventMaterializeStatements, executeInChunks, filterNewEvents } from '../modules/sync/materializer';
 
 dotenv.config();
 
@@ -176,7 +176,8 @@ export async function initDB() {
         eventsByGroup.set(groupId, events);
     }
     for (const [groupId, events] of eventsByGroup) {
-        await executeInChunks(db, buildEventMaterializeStatements(groupId, events));
+        // once per row: this runs at every start, and later corrections of the row must stay
+        await executeInChunks(db, buildEventMaterializeStatements(groupId, await filterNewEvents(db, groupId, events)));
     }
 
     await db.execute(`

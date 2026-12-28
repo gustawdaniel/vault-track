@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Client, InStatement } from '@libsql/client';
-import { buildEventMaterializeStatements, executeInChunks } from '../sync/materializer';
+import { buildEventMaterializeStatements, executeInChunks, withUnusedEventIds } from '../sync/materializer';
 import { CategoryDefinition, createCategorizer, isMeaningfulCategory } from './categorize';
 import { ExecutedAtPrecision, ExecutedAtSource, knowsExecutionBetter, withDates } from '../sync/dates';
 
@@ -426,7 +426,7 @@ export async function ingestTransactions(
         return buildTransactionEvent(source, account, { ...tx, category }, externalId, index);
     });
 
-    const statements = buildEventMaterializeStatements(groupId, events);
+    const statements = buildEventMaterializeStatements(groupId, await withUnusedEventIds(db, groupId, events));
     await executeInChunks(db, statements);
 
     return {
@@ -554,10 +554,12 @@ export async function upsertConnectorAssert(
 ): Promise<{ id: string; created: boolean }> {
     const id = `connector:${source}:${input.accountId}:${input.date}`;
     const existing = await db.execute({
-        sql: `SELECT id FROM asserts WHERE group_id = ? AND id = ? LIMIT 1`,
+        sql: `SELECT value FROM asserts WHERE group_id = ? AND id = ? LIMIT 1`,
         args: [groupId, id],
     });
     const created = existing.rows.length === 0;
+    // the id carries the account and the date, so the same value means nothing to write
+    if (!created && Number((existing.rows[0] as any).value) === input.value) return { id, created };
 
     const event = {
         eventId: `connector:${source}:assert:${id}:${input.date}:${input.value}`,
@@ -575,7 +577,10 @@ export async function upsertConnectorAssert(
         },
     };
 
-    const statements: InStatement[] = buildEventMaterializeStatements(groupId, [event]);
+    const statements: InStatement[] = buildEventMaterializeStatements(
+        groupId,
+        await withUnusedEventIds(db, groupId, [event]),
+    );
     await executeInChunks(db, statements);
 
     return { id, created };

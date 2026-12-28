@@ -32,7 +32,6 @@
     type AnalyticsGrouping,
   } from './lib/engine';
   import {
-    bootstrapFromSnapshot,
     clearAllLocalData,
     createEmptyState,
     deriveGroupId,
@@ -40,6 +39,7 @@
     importBackupIntoLocalDB,
     loadInitialState,
     recordEvents,
+    requestRebuild,
     syncWithBackend,
     waitForRemoteEvents,
     LOCAL_CHANGE_CHANNEL,
@@ -742,29 +742,15 @@
     }
   }
 
-  /**
-   * Force a clean reload from the materialized server snapshot.
-   * Useful when the local event cursor is ahead of a data correction and the
-   * normal pull would not revisit older events.
-   */
+  /** Replaces the local state with the server snapshot; changes not sent yet are pushed first. */
   async function reloadFromServer() {
-    if (!derivedGroupId) return;
+    if (!derivedGroupId || isSyncing) return;
     isSyncing = true;
     try {
-      const check = await fetch(`${backendUrl}/sync/snapshot`, {
-        headers: { 'X-Sync-Group-ID': derivedGroupId },
-      });
-      if (!check.ok) throw new Error(`HTTP ${check.status}`);
-      await clearAllLocalData();
-      const boot = await bootstrapFromSnapshot(backendUrl, derivedGroupId);
-      if (boot) {
-        appState = boot.state;
-        lastSyncText = new Date().toLocaleTimeString('pl-PL');
-        addSyncLog('Przeładowano dane z serwera (snapshot).');
-        notify('Dane przeładowane z serwera');
-      } else {
-        addSyncLog('Nie udało się pobrać snapshotu z serwera.');
-      }
+      await requestRebuild();
+      await syncOnce();
+      addSyncLog('Przeładowano dane z serwera (snapshot).');
+      notify('Dane przeładowane z serwera');
     } catch (e: any) {
       addSyncLog(`Błąd przeładowania: ${e.message}`);
       notifyError('Błąd przeładowania danych');
@@ -1469,6 +1455,7 @@
       const res = await syncWithBackend(backendUrl, groupId, appState, false);
       appState = { ...res.state };
       eventCount = res.eventCount;
+      if (res.rebuilt) addSyncLog('Stan lokalny odbudowany ze snapshotu serwera.');
       lastSyncText = new Date().toLocaleTimeString('pl-PL');
       return res;
     });

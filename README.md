@@ -107,6 +107,8 @@ VaultTrack uses a unique **Event Sourcing** approach for synchronization, design
     *   **Pull**: The client uses Long Polling to wait for new events from other devices.
     *   **Merge**: Incoming events are merged into the local event log.
     *   **Replay**: The application state (Balances, Lists) is rebuilt by replaying the event log (Reducer pattern).
+    *   **Atomic**: Events, the state built from them and the sync cursors are written in one IndexedDB transaction, so a tab killed half way loses nothing. Pulled events are applied in the order of the server log.
+    *   **Snapshot**: A new device (or "Odśwież z serwera") first pushes what it has not sent, then loads the state from the backend's SQL tables and continues from the event the snapshot ends at.
 4.  **Idempotency**: All writes are idempotent, preventing duplicate data issues even with unstable network connections.
 
 ### Directory Structure
