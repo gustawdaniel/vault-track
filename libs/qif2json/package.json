@@ -42,15 +42,15 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@jest/globals": "^30.5.2",
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.32",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
-    "eslint": "^10.15.0",
+    "eslint": "^10.17.0",
     "expectations": "^1.0.0",
     "jest": "^30.5.2",
     "tsup": "^9.0.0",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.73.0"
+    "typescript-eslint": "^8.78.0"
   },
   "dependencies": {
     "fecha": "^4.2.3",
