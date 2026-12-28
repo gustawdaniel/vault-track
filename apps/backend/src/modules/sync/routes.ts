@@ -1,4 +1,3 @@
-import { EventEmitter } from 'events';
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -10,10 +9,7 @@ import {
     getMaterializedSnapshot,
     importBackupToGroup,
 } from './materializer';
-
-// Notify long-polling `/pull` requests when a client pushes new events.
-const syncEventEmitter = new EventEmitter();
-syncEventEmitter.setMaxListeners(1000);
+import { notifySyncClients, syncEventEmitter } from './notify';
 
 // Encrypted events of the first version are not readable. Leave them out in SQL, before LIMIT: a page is short only
 // at the end of the log, and clients stop at a short page.
@@ -222,7 +218,7 @@ export async function syncRoutes(fastify: FastifyInstance) {
                 }
                 const statements = buildEventMaterializeStatements(groupId, freshEvents);
                 await executeInChunks(db, statements);
-                syncEventEmitter.emit(`push:${groupId}`);
+                notifySyncClients(groupId);
                 return { success: true, count: freshEvents.length };
             } catch (e: any) {
                 console.error('Sync push error:', e);

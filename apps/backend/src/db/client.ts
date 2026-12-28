@@ -2,6 +2,7 @@ import { withDates } from '../modules/sync/dates';
 import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { initAgentKeys } from '../modules/agents/keys';
 import { startOfDay } from '../modules/sync/dates';
 import { buildEventMaterializeStatements, executeInChunks, filterNewEvents } from '../modules/sync/materializer';
 
@@ -283,6 +284,8 @@ export async function initDB() {
             PRIMARY KEY (group_id, id)
         );
     `);
+
+    await initAgentKeys(db);
 }
 
 export const UserSchema = z.object({

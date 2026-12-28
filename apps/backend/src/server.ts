@@ -11,6 +11,7 @@ import { receiptsRoutes } from './modules/receipts/routes';
 import { syncRoutes } from './modules/sync/routes';
 import { connectorRoutes } from './modules/connectors/routes';
 import { enableBankingRoutes, startBankSyncSchedule } from './modules/connectors/enablebanking.routes';
+import { agentKeyRoutes, mcpRoutes } from './modules/agents/routes';
 import { initDB } from './db/client';
 
 const server: FastifyInstance = Fastify({
@@ -95,6 +96,8 @@ const start = async () => {
         await server.register(syncRoutes, { prefix: '/api/sync' });
         await server.register(connectorRoutes, { prefix: '/api/connectors' });
         await server.register(enableBankingRoutes, { prefix: '/api/connectors/enablebanking' });
+        await server.register(agentKeyRoutes, { prefix: '/api/agents/keys' });
+        await server.register(mcpRoutes);
 
         const port = parseInt(process.env.PORT || '4500', 10);
         await server.listen({ port, host: '0.0.0.0' });
