@@ -62,7 +62,7 @@ jobs:
           sed -i "s|\${GITHUB_REPOSITORY_LOWER}|${{ env.REPO }}|g" deploy/docker-compose.yml
 
       - name: Prepare VPS Directory
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
@@ -80,7 +80,7 @@ jobs:
           strip_components: 1
 
       - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
