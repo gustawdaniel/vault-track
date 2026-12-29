@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Client, InStatement } from '@libsql/client';
 import { buildEventMaterializeStatements, executeInChunks, withUnusedEventIds } from '../sync/materializer';
-import { ownTransferCategory } from './accountMapping';
+import { cashAccountFor, isCashWithdrawal, ownTransferCategory } from './accountMapping';
 import { CategoryDefinition, createCategorizer, isMeaningfulCategory } from './categorize';
 import { ExecutedAtPrecision, ExecutedAtSource, knowsExecutionBetter, withDates } from '../sync/dates';
 
@@ -425,11 +425,22 @@ export async function ingestTransactions(
 
     const suggest = await loadCategorizer(db, groupId);
     const ownTransfer = await loadOwnTransfers(db, groupId);
-    const events = fresh.map(({ tx, externalId }, index) => {
-        const category = ownTransfer(account.id, tx)
+    const cash = await cashSides(db, groupId, account, fresh);
+    const events: ReturnType<typeof buildTransactionEvent>[] = fresh.map(({ tx, externalId }, index) => {
+        const category = (cash.has(externalId) ? `[${cash.get(externalId)!.account.name}]` : null)
+            ?? ownTransfer(account.id, tx)
             ?? (isMeaningfulCategory(tx.category) ? tx.category : suggest(tx)?.category ?? tx.category);
         return buildTransactionEvent(source, account, { ...tx, category }, externalId, index);
     });
+    for (const { tx, externalId } of fresh) {
+        const side = cash.get(externalId);
+        if (!side?.add) continue;
+        events.push(buildTransactionEvent(source, side.account, {
+            amount: -Number(tx.amount), date: tx.date, bookingDate: tx.date, currency: tx.currency,
+            executedAt: tx.executedAt, executedAtPrecision: tx.executedAtPrecision, executedAtSource: tx.executedAtSource,
+            category: `[${account.name}]`, payee: tx.payee, memo: tx.memo,
+        }, cashSideExternalId(buildTransactionId(externalId)), events.length));
+    }
 
     const statements = buildEventMaterializeStatements(groupId, await withUnusedEventIds(db, groupId, events));
     await executeInChunks(db, statements);
@@ -441,6 +452,55 @@ export async function ingestTransactions(
         transactionIds: fresh.map(({ externalId }) => buildTransactionId(externalId)),
         merged: merged.length,
     };
+}
+
+/** The cash side of a withdrawal is tied to the id of the bank row, which stays when a pending payment is booked. */
+function cashSideExternalId(bankRowId: string): string {
+    return `cash:${bankRowId}`;
+}
+
+export function cashSideId(bankRowId: string): string {
+    return buildTransactionId(cashSideExternalId(bankRowId));
+}
+
+/**
+ * Cash machine withdrawals among new bank rows: which cash account each feeds, and whether its side has to be added.
+ * It does not when the user already typed the money in by hand: a matching inflow no other withdrawal accounts for.
+ */
+async function cashSides(
+    db: Client,
+    groupId: string,
+    account: ConnectorAccount,
+    fresh: Array<{ tx: ConnectorTransactionInput; externalId: string }>,
+): Promise<Map<string, { account: ConnectorAccount; add: boolean }>> {
+    const sides = new Map<string, { account: ConnectorAccount; add: boolean }>();
+    const withdrawals = fresh.filter(({ tx }) => isCashWithdrawal(tx));
+    if (withdrawals.length === 0) return sides;
+    const vault = (await db.execute({
+        sql: `SELECT id, name, type, currency, hidden FROM accounts WHERE group_id = ?`,
+        args: [groupId],
+    })).rows.map((row: any) => ({
+        id: String(row.id), name: String(row.name), type: String(row.type), currency: String(row.currency), hidden: Boolean(Number(row.hidden)),
+    }));
+    const matched = new Map<string, number>();
+    for (const { tx, externalId } of withdrawals) {
+        const target = cashAccountFor(account, tx, vault);
+        if (!target) continue;
+        const count = async (sql: string, args: any[]) => Number(((await db.execute({
+            sql: `SELECT count(*) AS n FROM transactions WHERE group_id = ? AND abs(amount - ?) < 0.005
+                  AND abs(julianday(substr(date, 1, 10)) - julianday(?)) <= 3 AND ${sql}`,
+            args: [groupId, ...args],
+        })).rows[0] as any).n);
+        const amount = Number(tx.amount);
+        const typed = await count(`account_id = ? AND (category LIKE '[%' OR category LIKE 'Transfer%')`, [-amount, tx.date, target.id]);
+        const taken = await count(`account_id <> ? AND category = ?`, [amount, tx.date, target.id, `[${target.name}]`]);
+        const key = `${target.id}:${amount}`;
+        const used = matched.get(key) ?? 0;
+        const add = typed - taken - used <= 0;
+        if (!add) matched.set(key, used + 1);
+        sides.set(externalId, { account: { id: target.id, name: target.name, currency: target.currency }, add });
+    }
+    return sides;
 }
 
 /** Tells moves between the user's own accounts by the account number the bank gives (accountMapping.ts). */

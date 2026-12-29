@@ -235,6 +235,36 @@ describe('connector ingest service', () => {
         expect(await read()).toEqual(['[Private]', 'Transport:Train']);
     });
 
+    it('a cash machine withdrawal moves the money to the cash account, once', async () => {
+        await db.execute({
+            sql: `INSERT INTO accounts (group_id, id, name, type, currency, data_json, updated_at) VALUES (?, 'wallet', 'Gotówka', 'Cash', 'PLN', '{}', 0)`,
+            args: [groupId],
+        });
+        const bank = { id: 'atm-bank', name: 'ATM Bank', currency: 'PLN' };
+        const wallet = async () => (await db.execute({
+            sql: `SELECT date, amount, category FROM transactions WHERE group_id = ? AND account_id = 'wallet' ORDER BY date, amount`, args: [groupId],
+        })).rows.map((r: any) => `${r.date} ${r.amount} ${r.category}`);
+        const rows = [
+            { externalId: 'w1', date: '2026-12-05', amount: -50, payee: 'GUSTAW DANIEL', memo: 'Bankomat Euronet UL CHROBREGO', currency: 'PLN' },
+            { externalId: 'w2', date: '2026-12-05', amount: -5, memo: 'BLIK PROW. WYPŁATA ATM KRAJOWY', currency: 'PLN' },
+            { externalId: 'w3', date: '2026-12-05', amount: -90, memo: 'ATM Bangkok', currency: 'PLN', raw: { exchange_rate: { unit_currency: 'THB' } } },
+        ];
+        await ingestTransactions(db, groupId, 'enablebanking:atm', bank, rows);
+        await ingestTransactions(db, groupId, 'enablebanking:atm', bank, rows);
+        expect(await wallet()).toEqual(['2026-12-05 50 [ATM Bank]']);
+        // the next one two days later is another withdrawal, not the one above
+        await ingestTransactions(db, groupId, 'enablebanking:atm', bank, [{ ...rows[0]!, externalId: 'w4', date: '2026-12-07' }]);
+        expect(await wallet()).toHaveLength(2);
+        // typed by hand before the bank sent it: only the bank side is added
+        await ingestTransactions(db, groupId, 'manual', { id: 'wallet', name: 'Gotówka', currency: 'PLN' }, [
+            { externalId: 'h1', date: '2026-12-20', amount: 300, category: '[ATM Bank]' },
+        ]);
+        await ingestTransactions(db, groupId, 'enablebanking:atm', bank, [{ ...rows[0]!, externalId: 'w5', date: '2026-12-21', amount: -300 }]);
+        expect(await wallet()).toHaveLength(3);
+        const side = await db.execute({ sql: `SELECT category FROM transactions WHERE group_id = ? AND account_id = 'atm-bank' ORDER BY date, amount`, args: [groupId] });
+        expect(side.rows.map((r: any) => r.category).filter((c: string) => c === '[Gotówka]')).toHaveLength(3);
+    });
+
     it('does not repeat rows another source already imported, when asked to match them', async () => {
         const acc = { id: 'match-account', name: 'Match', currency: 'PLN' };
         await ingestTransactions(db, groupId, 'mbank-csv', acc, [

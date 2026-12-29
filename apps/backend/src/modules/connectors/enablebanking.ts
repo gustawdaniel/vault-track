@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '@libsql/client';
 import {
+    cashSideId,
     buildExternalId,
     ConnectorTransactionInput,
     ensureMonthEndAssert,
@@ -442,13 +443,19 @@ export async function syncEnableBankingLink(
     })).rows.filter((row: any) => !listed.has(String(row.external_id)));
     if (stale.length > 0) {
         const now = Date.now();
-        await executeInChunks(db, buildEventMaterializeStatements(input.groupId, stale.map((row: any, index) => ({
-            eventId: `connector:${source}:gone:${row.id}:${now}`,
+        // a withdrawal that did not happen takes its cash side with it
+        const gone = stale.map((row: any) => String(row.id));
+        const cash = (await db.execute({
+            sql: `SELECT id FROM transactions WHERE group_id = ? AND id IN (${gone.map(() => '?').join(',')})`,
+            args: [input.groupId, ...gone.map(cashSideId)],
+        })).rows.map((row: any) => String(row.id));
+        await executeInChunks(db, buildEventMaterializeStatements(input.groupId, [...gone, ...cash].map((id, index) => ({
+            eventId: `connector:${source}:gone:${id}:${now}`,
             deviceId: `connector:${source}`,
             counter: index + 1,
             timestamp: now + index,
             type: 'TRANSACTION_DELETED',
-            payload: { id: String(row.id) },
+            payload: { id },
         }))));
     }
 

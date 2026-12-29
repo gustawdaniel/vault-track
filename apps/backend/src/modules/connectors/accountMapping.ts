@@ -62,6 +62,30 @@ export function ownTransferCategory(
     return found.length === 1 ? `[${found[0]!.name}]` : null;
 }
 
+/** Money taken out of a cash machine, by the card network's code or the bank's words; a fee for it is not. */
+export function isCashWithdrawal(tx: { amount: number; payee?: string | null; memo?: string | null; raw?: any }): boolean {
+    if (!(Number(tx.amount) < 0)) return false;
+    if (String(tx.raw?.merchant_category_code ?? '') === '6011') return true;
+    const text = `${tx.payee ?? ''} ${tx.memo ?? ''}`.toLowerCase();
+    if (/prow\.|prowizj|op[łl]ata|\bfee\b/.test(text)) return false;
+    return /\bbankomat\b|\batm\b|wyp[łl]ata got[óo]wki|cash withdrawal/.test(text);
+}
+
+/** The cash account a withdrawal goes to: the only visible one in the currency that came out of the machine. */
+export function cashAccountFor<T extends { id: string; type?: string; currency?: string | null; hidden?: boolean }>(
+    account: { id: string; currency?: string | null },
+    tx: { currency?: string | null; raw?: any },
+    vault: T[],
+): T | null {
+    const charged = tx.currency || account.currency;
+    // abroad the bank charges one currency for another; how much of the other came out is not told reliably
+    const foreign = [tx.raw?.instructed_amount?.currency, tx.raw?.exchange_rate?.instructed_amount?.currency, tx.raw?.exchange_rate?.unit_currency]
+        .some((c) => c && !sameCurrency(c, charged));
+    if (foreign) return null;
+    const cash = vault.filter((a) => a.type === 'Cash' && !a.hidden && a.id !== account.id && sameCurrency(a.currency, charged));
+    return cash.length === 1 ? cash[0]! : null;
+}
+
 export function mapBankAccounts(
     aspspName: string,
     bank: BankAccountInfo[],
