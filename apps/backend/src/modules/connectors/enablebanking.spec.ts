@@ -150,5 +150,7 @@ describe('choosePsuType', () => {
         const { choosePsuType } = await import('./enablebanking.routes');
         expect(choosePsuType({ status: 'authorized', provider_account_id: null })).toBe('business');
         expect(choosePsuType({ status: 'error', psu_type: 'business' })).toBe('personal');
+        // Nest Bank: the business login works, only the list of accounts is empty
+        expect(choosePsuType({ status: 'authorized', psu_type: 'business', provider_account_id: null })).toBe('business');
     });
 });

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Client, InStatement } from '@libsql/client';
 import { buildEventMaterializeStatements, executeInChunks, withUnusedEventIds } from '../sync/materializer';
+import { ownTransferCategory } from './accountMapping';
 import { CategoryDefinition, createCategorizer, isMeaningfulCategory } from './categorize';
 import { ExecutedAtPrecision, ExecutedAtSource, knowsExecutionBetter, withDates } from '../sync/dates';
 
@@ -310,10 +311,12 @@ export async function ingestTransactions(
         const others = [...groups.values()].map((g) => ({ ...g, used: false }));
         const days = options.matchExistingDays;
         const suggestCategory = await loadCategorizer(db, groupId);
+        const ownTransfer = await loadOwnTransfers(db, groupId);
         const linkTo = (members: typeof rows, i: number) => {
             const at = new Date().toISOString();
             const tx = fresh[i]!.tx;
-            const category = isMeaningfulCategory(tx.category) ? tx.category : suggestCategory(tx)?.category ?? tx.category;
+            const category = ownTransfer(account.id, tx)
+                ?? (isMeaningfulCategory(tx.category) ? tx.category : suggestCategory(tx)?.category ?? tx.category);
             for (const member of members) {
                 const next = enrichFromBank(member.data, source, fresh[i]!.externalId, { ...tx, category }, at);
                 if (next) linkEvents.push(next);
@@ -421,8 +424,10 @@ export async function ingestTransactions(
     }
 
     const suggest = await loadCategorizer(db, groupId);
+    const ownTransfer = await loadOwnTransfers(db, groupId);
     const events = fresh.map(({ tx, externalId }, index) => {
-        const category = isMeaningfulCategory(tx.category) ? tx.category : suggest(tx)?.category ?? tx.category;
+        const category = ownTransfer(account.id, tx)
+            ?? (isMeaningfulCategory(tx.category) ? tx.category : suggest(tx)?.category ?? tx.category);
         return buildTransactionEvent(source, account, { ...tx, category }, externalId, index);
     });
 
@@ -436,6 +441,15 @@ export async function ingestTransactions(
         transactionIds: fresh.map(({ externalId }) => buildTransactionId(externalId)),
         merged: merged.length,
     };
+}
+
+/** Tells moves between the user's own accounts by the account number the bank gives (accountMapping.ts). */
+async function loadOwnTransfers(db: Client, groupId: string) {
+    const accounts = (await db.execute({
+        sql: `SELECT id, name, currency, description FROM accounts WHERE group_id = ?`,
+        args: [groupId],
+    })).rows.map((row: any) => ({ id: String(row.id), name: String(row.name), currency: row.currency, description: row.description }));
+    return (accountId: string, tx: { amount: number; currency?: string | null; raw?: any }) => ownTransferCategory(accountId, tx, accounts);
 }
 
 /** The categorizer for a group: its categories (with the user's keywords) and every categorized transaction. */
@@ -505,11 +519,22 @@ export async function categorizeExisting(
         args,
     });
     const suggest = await loadCategorizer(db, groupId);
+    const ownTransfer = await loadOwnTransfers(db, groupId);
     const suggestions: CategorizeResult['suggestions'] = [];
     const events: any[] = [];
     const now = Date.now();
     for (const row of rows.rows as any[]) {
-        const suggestion = suggest({ payee: row.payee, memo: row.memo, amount: Number(row.amount) });
+        let payload: any;
+        try {
+            payload = JSON.parse(String(row.data_json));
+        } catch {
+            continue;
+        }
+        const amount = Number(row.amount);
+        const transfer = ownTransfer(String(payload.accountId), { amount, currency: payload.rawSource?.currency, raw: payload.rawSource });
+        const suggestion = transfer
+            ? { category: transfer, reason: 'account-number', match: transfer }
+            : suggest({ payee: row.payee, memo: row.memo, amount });
         if (!suggestion) continue;
         suggestions.push({
             id: String(row.id),
@@ -518,12 +543,6 @@ export async function categorizeExisting(
             payee: String(row.payee ?? ''),
             ...suggestion,
         });
-        let payload: any;
-        try {
-            payload = JSON.parse(String(row.data_json));
-        } catch {
-            continue;
-        }
         events.push({
             eventId: `connector:categorize:${row.id}:${now}`,
             deviceId: 'connector:categorize',

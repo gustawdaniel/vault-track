@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapBankAccounts } from './accountMapping';
+import { mapBankAccounts, ownTransferCategory } from './accountMapping';
 
 describe('mapBankAccounts', () => {
     it('maps every account of one mBank consent by the number in the description', () => {
@@ -73,5 +73,28 @@ describe('mapBankAccounts', () => {
             [{ id: 'vat', name: 'mBank Firmowe VAT', currency: 'PLN', description: '00 1140 2004 0000 3503 0072 0009 (rachunek VAT)' }],
         );
         expect(mapping).toEqual([]);
+    });
+});
+
+describe('ownTransferCategory', () => {
+    const vault = [
+        { id: 'company', name: 'Nest Firmowe', currency: 'PLN', description: 'Nest 64 1870 1045 0000 0000 0000 0001' },
+        { id: 'private', name: 'mBank Prywatne', currency: 'PLN', description: '13 1140 2004 0000 0000 0000 5033 (private)' },
+        { id: 'rev-pln', name: 'Revolut PLN', currency: 'PLN', description: 'IBAN LT54 3250 0000 0000 5743' },
+    ];
+    const to = (identification: string) => ({ creditor_account: { iban: null, other: { identification } }, debtor_account: { iban: 'PL64187010450000000000000001' } });
+
+    it('names the account whose number the bank gives, on both sides', () => {
+        const raw = to('13114020040000000000005033');
+        expect(ownTransferCategory('company', { amount: -5, currency: 'PLN', raw }, vault)).toBe('[mBank Prywatne]');
+        expect(ownTransferCategory('private', { amount: 5, currency: 'PLN', raw }, vault)).toBe('[Nest Firmowe]');
+    });
+
+    it('says nothing for a stranger, the own number, a short number, another currency pocket or no number', () => {
+        expect(ownTransferCategory('company', { amount: -5, raw: to('99114020040000000000009999') }, vault)).toBeNull();
+        expect(ownTransferCategory('company', { amount: 5, raw: to('x') }, vault)).toBeNull();
+        expect(ownTransferCategory('company', { amount: -5, raw: to('5033') }, vault)).toBeNull();
+        expect(ownTransferCategory('company', { amount: -5, currency: 'EUR', raw: { creditor_account: { iban: 'LT543250000000005743' } } }, vault)).toBeNull();
+        expect(ownTransferCategory('company', { amount: -5 }, vault)).toBeNull();
     });
 });

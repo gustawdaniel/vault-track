@@ -43,6 +43,25 @@ function sameCurrency(a?: string | null, b?: string | null): boolean {
     return !!a && !!b && a.toUpperCase() === b.toUpperCase();
 }
 
+/**
+ * A bank row that names one of the user's own accounts as the other side is a transfer: the number of the payer
+ * (money in) or payee (money out) is looked up in the account descriptions. Some banks name the row's own account
+ * there, which says nothing; an IBAN shared by currency pockets (Revolut) must match the currency as well.
+ */
+export function ownTransferCategory(
+    accountId: string,
+    tx: { amount: number; currency?: string | null; raw?: any },
+    vault: VaultAccountInfo[],
+): string | null {
+    const side = Number(tx.amount) < 0 ? tx.raw?.creditor_account : tx.raw?.debtor_account;
+    const key = numberKey(side?.iban || side?.other?.identification || '');
+    if (key.length < 16) return null; // short local numbers could match by chance
+    const matches = vault.filter((a) => compact(a.description).includes(key));
+    if (matches.some((a) => a.id === accountId)) return null;
+    const found = matches.filter((a) => !tx.currency || !a.currency || sameCurrency(a.currency, tx.currency));
+    return found.length === 1 ? `[${found[0]!.name}]` : null;
+}
+
 export function mapBankAccounts(
     aspspName: string,
     bank: BankAccountInfo[],

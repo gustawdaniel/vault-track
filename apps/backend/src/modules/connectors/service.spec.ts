@@ -215,6 +215,26 @@ describe('connector ingest service', () => {
         expect(Number((left.rows[0] as any).n)).toBe(0);
     });
 
+    it('a payment to my own account number is a transfer, whatever the name and keywords say', async () => {
+        await db.execute({
+            sql: `INSERT INTO accounts (group_id, id, name, type, currency, description, data_json, updated_at) VALUES (?, 'own-private', 'Private', 'Bank', 'PLN', '13 1140 2004 0000 0000 0000 5033', '{}', 0)`,
+            args: [groupId],
+        });
+        const raw = { creditor_account: { other: { identification: '13114020040000000000005033' } } };
+        const company = { id: 'own-company', name: 'Company', currency: 'PLN' };
+        await ingestTransactions(db, groupId, 'enablebanking:nest-bank', company, [
+            { externalId: 'o1', date: '2026-12-28', amount: -20, payee: 'koleo.pl', currency: 'PLN', raw },
+            { externalId: 'o2', date: '2026-12-28', amount: -21, payee: 'koleo.pl', currency: 'PLN' },
+        ]);
+        const read = async () => (await db.execute({ sql: `SELECT category FROM transactions WHERE group_id = ? AND account_id = 'own-company' ORDER BY amount DESC`, args: [groupId] })).rows.map((r: any) => r.category);
+        expect(await read()).toEqual(['[Private]', 'Transport:Train']);
+
+        // rows imported before the rule get it from the automatic categories
+        await db.execute({ sql: `UPDATE transactions SET category = '' WHERE group_id = ? AND account_id = 'own-company'`, args: [groupId] });
+        await categorizeExisting(db, groupId, { accountId: 'own-company' });
+        expect(await read()).toEqual(['[Private]', 'Transport:Train']);
+    });
+
     it('does not repeat rows another source already imported, when asked to match them', async () => {
         const acc = { id: 'match-account', name: 'Match', currency: 'PLN' };
         await ingestTransactions(db, groupId, 'mbank-csv', acc, [

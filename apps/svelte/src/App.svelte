@@ -2608,7 +2608,13 @@
                               : 'zgoda wygasła'}
                         {/if}
                         {#if link.status === 'authorized' && !link.providerAccountId}
-                          · bank nie udostępnił konta (przy zgodzie zaznacz rachunek)
+                          {#if link.accounts.length === 0}
+                            · zgoda działa, ale lista kont jest pusta: dodaj ten rachunek w panelu
+                            <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener">Enable Banking</a>
+                            (Link accounts), potem kliknij „Synchronizuj banki”
+                          {:else}
+                            · bank udostępnił inne rachunki, tego nie ma wśród nich
+                          {/if}
                         {:else if link.providerAccountId}
                           {@const bankAccount = link.accounts.find((a) => a.uid === link.providerAccountId)}
                           · rachunek {bankAccount?.iban ? `…${bankAccount.iban.slice(-4)}` : bankAccount?.name ?? '?'}

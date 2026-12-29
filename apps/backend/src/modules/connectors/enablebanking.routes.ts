@@ -120,14 +120,15 @@ async function applySessionMapping(link: any, accounts: EnableBankingAccount[]) 
 
 /**
  * The kind of login for a new consent: the one the last consent of that account was made with, or the other one when
- * that consent failed or the bank shared no account in it (a business account is not visible from a personal login).
+ * that consent failed. A personal login that shows no account becomes a business one; a business login that worked
+ * stays, its account is then missing in the Enable Banking panel (a restricted app gets only accounts linked there).
  * Consents made before this was stored were personal.
  */
 export function choosePsuType(previous: { status: string; psu_type?: unknown; provider_account_id?: unknown } | null): 'personal' | 'business' {
     const type = previous?.psu_type === 'business' ? 'business' : 'personal';
     if (!previous) return type;
-    const failed = previous.status === 'error' || (previous.status === 'authorized' && !previous.provider_account_id);
-    return failed ? (type === 'business' ? 'personal' : 'business') : type;
+    if (previous.status === 'error') return type === 'business' ? 'personal' : 'business';
+    return previous.status === 'authorized' && !previous.provider_account_id ? 'business' : type;
 }
 
 async function previousConsent(groupId: string, aspspName: string, accountId: string) {
