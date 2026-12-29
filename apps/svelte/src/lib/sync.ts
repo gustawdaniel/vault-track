@@ -151,6 +151,47 @@ export function onOtherTabChange(callback: () => void): void {
   if (channel) channel.onmessage = callback;
 }
 
+/**
+ * A phone freezes the tabs in the background, also in the middle of a database transaction, and a frozen transaction
+ * keeps every other tab waiting for as long as the tab sleeps. So a tab in the background does not touch the database:
+ * its sync is cut off (nothing is lost, the cursors move together with the data) and goes on when the tab is back.
+ */
+export class InBackgroundError extends Error {
+  constructor() {
+    super('karta jest w tle');
+  }
+}
+let inBackground = false;
+const interruptible = new Set<WriteTx>();
+
+export function setInBackground(value: boolean): void {
+  inBackground = value;
+  if (!value) return;
+  for (const tx of interruptible) {
+    try {
+      tx.abort();
+    } catch {
+      // already finished
+    }
+  }
+}
+
+/** Fails when another tab holds the database, before anything is written: the change can safely be made again. */
+async function databaseFree(timeout = 6000): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(['events', 'meta'], 'readwrite');
+  const timer = setTimeout(() => tx.abort(), timeout);
+  try {
+    await tx.objectStore('meta').getKey('rev');
+    await tx.done;
+  } catch {
+    tx.done.catch(() => {});
+    throw new Error('bazę blokuje inna otwarta karta VaultTrack. Zamknij pozostałe karty i spróbuj ponownie');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type WriteTx = IDBPTransaction<unknown, string[], 'readwrite'>;
 
 /**
@@ -158,9 +199,11 @@ type WriteTx = IDBPTransaction<unknown, string[], 'readwrite'>;
  * any moment: with separate writes the events could be stored without the state, and were then skipped as already
  * known for good. The state is read from the database inside the transaction, so tabs do not overwrite each other.
  */
-async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>): Promise<T> {
+async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>, canInterrupt = false): Promise<T> {
   const db = await getDB();
+  if (canInterrupt && inBackground) throw new InBackgroundError();
   const tx = db.transaction(['events', 'meta'], 'readwrite');
+  if (canInterrupt) interruptible.add(tx);
   try {
     const result = await work(tx);
     await tx.done;
@@ -172,7 +215,9 @@ async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>): Promise<T>
     } catch {
       // already aborted
     }
-    throw e;
+    throw canInterrupt && inBackground ? new InBackgroundError() : e;
+  } finally {
+    interruptible.delete(tx);
   }
 }
 
@@ -182,6 +227,7 @@ async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>): Promise<T>
  * write, so a tab whose memory is at the stored rev does not read the database again.
  */
 const TAIL_LIMIT = 300;
+// with the server cursor at that write: a tab still running an older version moves the cursor but not the rev
 type Rev = string;
 let memory: { rev: Rev; state: AppState } | null = null;
 type MetaReader = { get(key: string): Promise<any> };
@@ -198,7 +244,8 @@ function copyOf(state: AppState): AppState {
 }
 
 async function readStored(meta: MetaReader): Promise<{ state: AppState; rev: Rev | undefined } | null> {
-  const rev = (await meta.get('rev'))?.value as Rev | undefined;
+  const id = (await meta.get('rev'))?.value;
+  const rev: Rev | undefined = id && `${id}@${(await meta.get('lastServerRowId'))?.value ?? 0}`;
   if (rev && memory?.rev === rev) return { state: copyOf(memory.state), rev };
   const cached = await meta.get('snapshot');
   if (!cached?.value) return null;
@@ -213,9 +260,9 @@ async function storedState(tx: WriteTx, fallback: AppState): Promise<{ state: Ap
 }
 
 /** Stores a state inside the transaction: only the new events when they fit the tail, else the whole snapshot. */
-async function putState(tx: WriteTx, state: AppState, added: AppEvent[] | null): Promise<Rev> {
+async function putState(tx: WriteTx, state: AppState, added: AppEvent[] | null, cursor?: number): Promise<Rev> {
   const meta = tx.objectStore('meta');
-  const rev = uid(16);
+  const id = uid(16);
   const tail = added ? [...(((await meta.get('tail'))?.value ?? []) as AppEvent[]), ...added] : [];
   if (added && tail.length <= TAIL_LIMIT) {
     await meta.put({ key: 'tail', value: tail });
@@ -223,8 +270,8 @@ async function putState(tx: WriteTx, state: AppState, added: AppEvent[] | null):
     await meta.put({ key: 'snapshot', value: state });
     await meta.put({ key: 'tail', value: [] });
   }
-  await meta.put({ key: 'rev', value: rev });
-  return rev;
+  await meta.put({ key: 'rev', value: id });
+  return `${id}@${cursor ?? (await meta.get('lastServerRowId'))?.value ?? 0}`;
 }
 
 /** A copy without any proxy wrapper, which IndexedDB cannot store. */
@@ -272,6 +319,7 @@ export async function recordEvents(
 ): Promise<{ nextState: AppState; events: AppEvent[] }> {
   if (items.length === 0) return { nextState: currentState, events: [] };
 
+  await databaseFree();
   const deviceId = await getDeviceId();
   const startCounter = await reserveCounters(items.length);
   const timestamp = Date.now();
@@ -605,13 +653,13 @@ export async function syncWithBackend(
       const later = await events.index('by-timestamp').getAll(IDBKeyRange.lowerBound(pushedUntil, true));
       const onTop = unsent(pushedUntil, later);
       for (const ev of onTop) applyEventMutable(state, ev);
-      rev = await putState(tx, state, current.stored ? [...remoteEvents, ...onTop] : null);
+      rev = await putState(tx, state, current.stored ? [...remoteEvents, ...onTop] : null, maxRowId);
       void metaStore.put({ key: 'lastServerTimestamp', value: maxRemoteTs });
       void metaStore.put({ key: 'lastServerRowId', value: maxRowId });
     }
     if (snapshot) void metaStore.put({ key: REBUILT_KEY, value: true });
     return { state, rev, pulled, eventCount: await events.count() };
-  });
+  }, true);
 
   const { rev, ...synced } = result;
   if (rev) {

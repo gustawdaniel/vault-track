@@ -42,7 +42,9 @@
     requestRebuild,
     syncWithBackend,
     waitForRemoteEvents,
+    InBackgroundError,
     onOtherTabChange,
+    setInBackground,
   } from './lib/sync';
   import {
     buildSplitEvents,
@@ -61,6 +63,8 @@
   let appState = $state.raw<AppState>(createEmptyState());
   let eventCount = $state(0);
   let loading = $state(true);
+  let databaseBusy = $state(false); // another tab holds the local database and this one waits
+  let staleInBackground = false; // another tab wrote while this one was hidden
   let statusNotice = $state<string | null>(null);
   // Errors stay until dismissed so they can be read and copied.
   let errorNotices = $state<Array<{ id: number; message: string; time: string; count: number }>>([]);
@@ -858,6 +862,20 @@
     theme = savedTheme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', theme);
 
+    const background = () => setInBackground(document.visibilityState === 'hidden');
+    background();
+    document.addEventListener('visibilitychange', async () => {
+      background();
+      if (document.visibilityState === 'hidden') return stopLiveSync();
+      if (loading) return; // the start below goes on by itself
+      if (staleInBackground) {
+        staleInBackground = false;
+        await reloadFromLocalDB();
+      }
+      void startLiveSync();
+    });
+
+    const slow = setTimeout(() => (databaseBusy = true), 3000);
     deviceId = await getDeviceId();
     const storedMnemonic = localStorage.getItem('ocm-mnemonic') || '';
     if (storedMnemonic) {
@@ -871,6 +889,7 @@
     const initial = await loadInitialState();
     appState = initial.state;
     eventCount = initial.eventCount;
+    clearTimeout(slow);
     loading = false;
 
     readUrlState();
@@ -882,10 +901,9 @@
       void refreshConnectorStatus();
     }
 
-    onOtherTabChange(reloadFromLocalDB);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void startLiveSync();
-      else stopLiveSync();
+    onOtherTabChange(() => {
+      if (document.visibilityState === 'hidden') staleInBackground = true;
+      else void reloadFromLocalDB();
     });
     window.addEventListener('online', () => void startLiveSync());
     void startLiveSync();
@@ -1561,6 +1579,7 @@
       notify(`Zsynchronizowano (↑${res.pushed} ↓${res.pulled})`);
       await refreshConnectorStatus();
     } catch (e: any) {
+      if (e instanceof InBackgroundError) return; // goes on when the tab is back
       addSyncLog(`Błąd syncu: ${e.message}`);
       notifyError(`Błąd syncu: ${e.message}`);
     } finally {
@@ -1932,6 +1951,9 @@
     {#if loading}
       <div class="empty-state">
         <p class="mono">Ładowanie bazy IndexedDB...</p>
+        {#if databaseBusy}
+          <p>Bazę blokuje inna otwarta karta VaultTrack. Zamknij pozostałe karty, a ta otworzy się sama.</p>
+        {/if}
       </div>
     {:else if activeTab === 'ledger'}
       <!-- RECONCILIATION DISCREPANCY BANNER -->

@@ -171,3 +171,56 @@ it('sees what another tab wrote', async () => {
   expect(Object.keys(nextState.transactions).sort()).toEqual(['other-tab', 't1', 'this-tab']);
   expect(Object.keys((await restart()).transactions).sort()).toEqual(['other-tab', 't1', 'this-tab']);
 });
+
+it('a tab in the background leaves the database free and catches up later', async () => {
+  const { state } = await run(sync.createEmptyState());
+  serverEvent('t2', 'TRANSACTION_ADDED', tx('t2'));
+  sync.setInBackground(true);
+  await expect(run(state)).rejects.toBeInstanceOf(sync.InBackgroundError);
+  expect(amounts(await (async () => (await sync.loadInitialState()).state)())).toEqual({ t1: -10 });
+  sync.setInBackground(false);
+  expect(amounts((await run(state)).state)).toEqual({ t1: -10, t2: -10 });
+});
+
+it('going to the background cuts off a sync that is writing', async () => {
+  const { state } = await run(sync.createEmptyState());
+  serverEvent('t2', 'TRANSACTION_ADDED', tx('t2'));
+  const put = IDBObjectStore.prototype.put;
+  const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: any, value: any, key?: any) {
+    const request = put.call(this, value, key);
+    if (value?.key === 'tail') sync.setInBackground(true);
+    return request;
+  });
+  await expect(run(state)).rejects.toBeInstanceOf(sync.InBackgroundError);
+  spy.mockRestore();
+  sync.setInBackground(false);
+  expect(amounts((await run(await restart())).state)).toEqual({ t1: -10, t2: -10 });
+});
+
+it('a save says so when another tab holds the database, and saves nothing', async () => {
+  const { state } = await run(sync.createEmptyState());
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const open = indexedDB.open('vaulttrack-v2-db');
+    open.onsuccess = () => resolve(open.result);
+  });
+  const held = db.transaction('meta', 'readwrite');
+  let hold = true;
+  const spin = () => { if (hold) held.objectStore('meta').get('x').onsuccess = spin; };
+  spin();
+  await expect(sync.recordEvents(state, [{ type: 'TRANSACTION_ADDED', payload: tx('mine') }])).rejects.toThrow('inna otwarta karta');
+  hold = false;
+  expect(amounts(await restart())).toEqual({ t1: -10 });
+}, 15000);
+
+it('notices what a tab with an older version pulled', async () => {
+  const { state } = await run(sync.createEmptyState());
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const open = indexedDB.open('vaulttrack-v2-db');
+    open.onsuccess = () => resolve(open.result);
+  });
+  const old = db.transaction('meta', 'readwrite');
+  old.objectStore('meta').put({ key: 'snapshot', value: { ...state, transactions: { ...state.transactions, old: tx('old') } } });
+  old.objectStore('meta').put({ key: 'lastServerRowId', value: 9 });
+  await new Promise((resolve) => (old.oncomplete = resolve));
+  expect(Object.keys((await sync.loadInitialState()).state.transactions).sort()).toEqual(['old', 't1']);
+});
