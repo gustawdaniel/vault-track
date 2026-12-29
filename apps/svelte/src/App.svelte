@@ -42,7 +42,7 @@
     requestRebuild,
     syncWithBackend,
     waitForRemoteEvents,
-    LOCAL_CHANGE_CHANNEL,
+    onOtherTabChange,
   } from './lib/sync';
   import {
     buildSplitEvents,
@@ -57,7 +57,8 @@
   import { createCategorizer, isMeaningfulCategory, type CategorySuggestion } from './lib/categorize';
 
   // --- Core Reactive State (Svelte 5 Runes) ---
-  let appState = $state<AppState>(createEmptyState());
+  // raw: 12 thousand transactions are only ever replaced, never edited in place; a proxy around each is slow on a phone
+  let appState = $state.raw<AppState>(createEmptyState());
   let eventCount = $state(0);
   let loading = $state(true);
   let statusNotice = $state<string | null>(null);
@@ -864,10 +865,9 @@
       savedMnemonic = storedMnemonic;
       derivedGroupId = await deriveGroupId(storedMnemonic);
       localStorage.setItem('ocm-sync-group-id', derivedGroupId);
-      await refreshQr(storedMnemonic);
-      await refreshConnectorStatus();
     }
 
+    // the ledger comes from this device; nothing from the network may hold it back
     const initial = await loadInitialState();
     appState = initial.state;
     eventCount = initial.eventCount;
@@ -877,9 +877,12 @@
     urlReady = true;
     window.addEventListener('popstate', readUrlState);
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      new BroadcastChannel(LOCAL_CHANGE_CHANNEL).onmessage = reloadFromLocalDB;
+    if (storedMnemonic) {
+      void refreshQr(storedMnemonic);
+      void refreshConnectorStatus();
     }
+
+    onOtherTabChange(reloadFromLocalDB);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') void startLiveSync();
       else stopLiveSync();
@@ -1087,8 +1090,22 @@
     if (txFormMode === 'transfer') txFormTargetAmount = 0;
   }
 
+  // One save at a time: on a slow phone the form stays open for a moment, and every extra tap added the entry again.
+  let savingTx = $state(false);
   async function saveTransactionForm(e: Event) {
     e.preventDefault();
+    if (savingTx) return;
+    savingTx = true;
+    try {
+      await storeTransactionForm();
+    } catch (err: any) {
+      notifyError(`Nie zapisano transakcji: ${err?.message || err}`);
+    } finally {
+      savingTx = false;
+    }
+  }
+
+  async function storeTransactionForm() {
     const sourceAcc = appState.accounts[txFormAccountId];
     if (!sourceAcc) {
       notifyError('Wybierz konto źródłowe');
@@ -2962,9 +2979,9 @@
               <button
                 type="submit"
                 class="btn btn-primary"
-                disabled={txFormMode === 'split' && !isSplitValid(txFormAmount, txFormSplits)}
+                disabled={savingTx || (txFormMode === 'split' && !isSplitValid(txFormAmount, txFormSplits))}
               >
-                Zapisz transakcję
+                {savingTx ? 'Zapisuję…' : 'Zapisz transakcję'}
               </button>
             </div>
           </form>

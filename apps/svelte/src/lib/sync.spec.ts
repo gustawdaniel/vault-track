@@ -74,7 +74,7 @@ it('a sync cut off while writing loses nothing: the next one pulls the same even
 
   const put = IDBObjectStore.prototype.put;
   const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: any, value: any, key?: any) {
-    if (value?.key === 'snapshot') throw new Error('tab killed');
+    if (value?.key === 'tail') throw new Error('tab killed');
     return put.call(this, value, key);
   });
   await expect(run(state)).rejects.toThrow('tab killed');
@@ -136,4 +136,38 @@ it('sends an own change also after pulling an event from a clock that runs ahead
   await run(pulled.state);
   const { nextState } = await sync.recordEvents(pulled.state, [{ type: 'TRANSACTION_ADDED', payload: tx('mine') }]);
   expect((await run(nextState)).pushed).toBe(1);
+});
+
+it('a small change does not write the whole snapshot again, and survives a restart', async () => {
+  const { state } = await run(sync.createEmptyState());
+  const keys: string[] = [];
+  const put = IDBObjectStore.prototype.put;
+  vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: any, value: any, key?: any) {
+    if (value?.key) keys.push(value.key);
+    return put.call(this, value, key);
+  });
+  const { nextState } = await sync.recordEvents(state, [{ type: 'TRANSACTION_ADDED', payload: tx('mine', -5) }]);
+  await run(nextState);
+  expect(keys).not.toContain('snapshot');
+  expect(amounts(state)).toEqual({ t1: -10 }); // the state on the screen is not edited behind its back
+  expect(amounts(await restart())).toEqual({ t1: -10, mine: -5 });
+});
+
+it('folds a long tail into the snapshot', async () => {
+  let { state } = await run(sync.createEmptyState());
+  for (let i = 0; i < 4; i++) {
+    const items = Array.from({ length: 100 }, (_, k) => ({ type: 'TRANSACTION_ADDED' as const, payload: tx(`n${i}-${k}`) }));
+    state = (await sync.recordEvents(state, items)).nextState;
+  }
+  expect(Object.keys((await restart()).transactions)).toHaveLength(401);
+});
+
+it('sees what another tab wrote', async () => {
+  const { state } = await run(sync.createEmptyState());
+  const first = sync;
+  const other = await restart();
+  await sync.recordEvents(other, [{ type: 'TRANSACTION_ADDED', payload: tx('other-tab') }]);
+  const { nextState } = await first.recordEvents(state, [{ type: 'TRANSACTION_ADDED', payload: tx('this-tab') }]);
+  expect(Object.keys(nextState.transactions).sort()).toEqual(['other-tab', 't1', 'this-tab']);
+  expect(Object.keys((await restart()).transactions).sort()).toEqual(['other-tab', 't1', 'this-tab']);
 });

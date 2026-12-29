@@ -65,9 +65,8 @@ export function applyEventMutable(state: AppState, event: AppEvent): void {
     case 'ACCOUNT_REORDERED':
       if (Array.isArray(p)) {
         for (const item of p) {
-          if (item?.accountId && state.accounts[item.accountId]) {
-            state.accounts[item.accountId]!.order = item.order;
-          }
+          const account = item?.accountId && state.accounts[item.accountId];
+          if (account) state.accounts[item.accountId] = { ...account, order: item.order };
         }
       }
       break;
@@ -134,11 +133,22 @@ async function reserveCounters(count: number): Promise<number> {
  */
 export const LOCAL_CHANGE_CHANNEL = 'vaulttrack-local-change';
 
+// one channel object per tab, for sending and listening: a channel never hears itself, a second one in the same tab
+// would, and the tab would load the whole database again after each of its own writes
+let localChanges: BroadcastChannel | null = null;
+function localChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  return (localChanges ??= new BroadcastChannel(LOCAL_CHANGE_CHANNEL));
+}
+
 function announceLocalChange(): void {
-  if (typeof BroadcastChannel === 'undefined') return;
-  const channel = new BroadcastChannel(LOCAL_CHANGE_CHANNEL);
-  channel.postMessage('changed');
-  channel.close();
+  localChannel()?.postMessage('changed');
+}
+
+/** Calls back when another tab of this browser changed the local database. */
+export function onOtherTabChange(callback: () => void): void {
+  const channel = localChannel();
+  if (channel) channel.onmessage = callback;
 }
 
 type WriteTx = IDBPTransaction<unknown, string[], 'readwrite'>;
@@ -166,9 +176,55 @@ async function writeAtomically<T>(work: (tx: WriteTx) => Promise<T>): Promise<T>
   }
 }
 
-async function storedState(tx: WriteTx, fallback: AppState): Promise<AppState> {
-  const cached = await tx.objectStore('meta').get('snapshot');
-  return (cached?.value as AppState | undefined) ?? plain(fallback);
+/**
+ * The stored state is a snapshot (megabytes, slow to read and write on a phone) and the events written after it, the
+ * tail. A change adds to the tail; the snapshot is written again only when the tail gets long. `rev` changes with every
+ * write, so a tab whose memory is at the stored rev does not read the database again.
+ */
+const TAIL_LIMIT = 300;
+type Rev = string;
+let memory: { rev: Rev; state: AppState } | null = null;
+type MetaReader = { get(key: string): Promise<any> };
+
+/** A state that can take events without changing the one the screen shows. */
+function copyOf(state: AppState): AppState {
+  return {
+    accounts: { ...state.accounts },
+    transactions: { ...state.transactions },
+    categories: { ...state.categories },
+    projects: { ...state.projects },
+    asserts: { ...state.asserts },
+  };
+}
+
+async function readStored(meta: MetaReader): Promise<{ state: AppState; rev: Rev | undefined } | null> {
+  const rev = (await meta.get('rev'))?.value as Rev | undefined;
+  if (rev && memory?.rev === rev) return { state: copyOf(memory.state), rev };
+  const cached = await meta.get('snapshot');
+  if (!cached?.value) return null;
+  const state = cached.value as AppState;
+  for (const ev of ((await meta.get('tail'))?.value ?? []) as AppEvent[]) applyEventMutable(state, ev);
+  return { state, rev };
+}
+
+async function storedState(tx: WriteTx, fallback: AppState): Promise<{ state: AppState; stored: boolean }> {
+  const found = await readStored(tx.objectStore('meta'));
+  return found ? { state: found.state, stored: true } : { state: plain(fallback), stored: false };
+}
+
+/** Stores a state inside the transaction: only the new events when they fit the tail, else the whole snapshot. */
+async function putState(tx: WriteTx, state: AppState, added: AppEvent[] | null): Promise<Rev> {
+  const meta = tx.objectStore('meta');
+  const rev = uid(16);
+  const tail = added ? [...(((await meta.get('tail'))?.value ?? []) as AppEvent[]), ...added] : [];
+  if (added && tail.length <= TAIL_LIMIT) {
+    await meta.put({ key: 'tail', value: tail });
+  } else {
+    await meta.put({ key: 'snapshot', value: state });
+    await meta.put({ key: 'tail', value: [] });
+  }
+  await meta.put({ key: 'rev', value: rev });
+  return rev;
 }
 
 /** A copy without any proxy wrapper, which IndexedDB cannot store. */
@@ -181,18 +237,19 @@ function byTime(a: AppEvent, b: AppEvent): number {
 }
 
 export async function saveSnapshotCache(state: AppState): Promise<void> {
-  const db = await getDB();
-  await db.put('meta', { key: 'snapshot', value: plain(state) });
+  await writeAtomically((tx) => putState(tx, plain(state), null));
   announceLocalChange();
 }
 
 export async function loadInitialState(): Promise<{ state: AppState; eventCount: number }> {
   const db = await getDB();
-  const cached = await db.get('meta', 'snapshot');
-  const eventCount = await db.count('events');
+  const tx = db.transaction(['events', 'meta']); // one view of the snapshot, its tail and the rev
+  const found = await readStored(tx.objectStore('meta'));
+  const eventCount = await tx.objectStore('events').count();
 
-  if (cached?.value && Object.keys(cached.value.accounts || {}).length > 0) {
-    return { state: cached.value as AppState, eventCount };
+  if (found && Object.keys(found.state.accounts || {}).length > 0) {
+    if (found.rev) memory = { rev: found.rev, state: found.state };
+    return { state: found.state, eventCount };
   }
 
   if (eventCount > 0) {
@@ -228,17 +285,17 @@ export async function recordEvents(
     payload: JSON.parse(JSON.stringify(item.payload)),
   }));
 
-  const nextState = await writeAtomically(async (tx) => {
-    const state = await storedState(tx, currentState);
+  const written = await writeAtomically(async (tx) => {
+    const { state, stored } = await storedState(tx, currentState);
     for (const ev of events) {
       void tx.objectStore('events').put(ev);
       applyEventMutable(state, ev);
     }
-    await tx.objectStore('meta').put({ key: 'snapshot', value: state });
-    return state;
+    return { state, rev: await putState(tx, state, stored ? events : null) };
   });
+  memory = written;
   announceLocalChange();
-  return { nextState, events };
+  return { nextState: written.state, events };
 }
 
 export async function importBackupIntoLocalDB(backup: {
@@ -341,13 +398,14 @@ export async function importBackupIntoLocalDB(backup: {
   }
 
   const state = createEmptyState();
-  await writeAtomically(async (tx) => {
+  const rev = await writeAtomically(async (tx) => {
     for (const ev of events) {
       void tx.objectStore('events').put(ev);
       applyEventMutable(state, ev);
     }
-    await tx.objectStore('meta').put({ key: 'snapshot', value: state });
+    return putState(tx, state, null);
   });
+  memory = { rev, state };
   announceLocalChange();
 
   const db = await getDB();
@@ -358,7 +416,10 @@ export async function importBackupIntoLocalDB(backup: {
 export async function clearAllLocalData(): Promise<AppState> {
   const db = await getDB();
   await db.clear('events');
+  memory = null;
   await db.delete('meta', 'snapshot');
+  await db.delete('meta', 'tail');
+  await db.delete('meta', 'rev');
   await db.delete('meta', 'lastPushedTimestamp');
   await db.delete('meta', 'lastServerTimestamp');
   await db.delete('meta', 'lastServerRowId');
@@ -526,8 +587,10 @@ export async function syncWithBackend(
   const result = await writeAtomically(async (tx) => {
     const events = tx.objectStore('events');
     const metaStore = tx.objectStore('meta');
-    const state = snapshot ? base : await storedState(tx, base);
+    const current = snapshot ? { state: base, stored: false } : await storedState(tx, base);
+    const { state } = current;
     let pulled = snapshot ? Object.keys(snapshot.state.transactions).length : 0;
+    let rev: Rev | null = null;
 
     // Everything in the order of the server log, this device's own events too: the last one on the server wins here
     // as well, also when another device changed the same entry in between.
@@ -540,17 +603,22 @@ export async function syncWithBackend(
       // Changes made here during this sync are not on the server yet; they stay on top.
       const pushedUntil = Number((await metaStore.get('lastPushedTimestamp'))?.value || 0);
       const later = await events.index('by-timestamp').getAll(IDBKeyRange.lowerBound(pushedUntil, true));
-      for (const ev of unsent(pushedUntil, later)) applyEventMutable(state, ev);
-      void metaStore.put({ key: 'snapshot', value: state });
+      const onTop = unsent(pushedUntil, later);
+      for (const ev of onTop) applyEventMutable(state, ev);
+      rev = await putState(tx, state, current.stored ? [...remoteEvents, ...onTop] : null);
       void metaStore.put({ key: 'lastServerTimestamp', value: maxRemoteTs });
       void metaStore.put({ key: 'lastServerRowId', value: maxRowId });
     }
     if (snapshot) void metaStore.put({ key: REBUILT_KEY, value: true });
-    return { state, pulled, eventCount: await events.count() };
+    return { state, rev, pulled, eventCount: await events.count() };
   });
 
-  if (snapshot || remoteEvents.length > 0) announceLocalChange();
-  return { ...result, pushed, rebuilt: snapshot !== null };
+  const { rev, ...synced } = result;
+  if (rev) {
+    memory = { rev, state: synced.state };
+    announceLocalChange();
+  }
+  return { ...synced, pushed, rebuilt: snapshot !== null };
 }
 
 /**
