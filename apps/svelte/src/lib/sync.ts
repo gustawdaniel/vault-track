@@ -478,9 +478,9 @@ export async function clearAllLocalData(): Promise<AppState> {
 
 /**
  * Set once the local state was built from the server snapshot by this version. Missing on a new device, and on devices
- * whose state may have lost events before writes were atomic: both load the snapshot on their next sync.
+ * whose state may have missed events before multi-tab rev tracking was fixed: both load the snapshot on their next sync.
  */
-const REBUILT_KEY = 'rebuiltFromSnapshot';
+const REBUILT_KEY = 'rebuiltFromSnapshot:2';
 
 /** The next sync replaces the local state with the server snapshot, after pushing what was not sent yet. */
 export async function requestRebuild(): Promise<void> {

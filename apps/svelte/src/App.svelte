@@ -2533,6 +2533,11 @@
           <div class="backup-actions-box">
             <h3>Kopie zapasowe i Snapshot (Local-First)</h3>
             <div class="btn-row">
+              {#if derivedGroupId}
+                <button class="btn btn-secondary" onclick={reloadFromServer} disabled={isSyncing}>
+                  Odśwież z serwera
+                </button>
+              {/if}
               <label class="btn btn-secondary file-label">
                 Wgraj dowolny plik .json
                 <input type="file" accept=".json" hidden onchange={handleBackupFileUpload} />
