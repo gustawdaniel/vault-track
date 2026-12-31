@@ -22,6 +22,8 @@
     totalAccountsCount: number;
     activeAccounts: ComputedAccountWithMeta[];
     hiddenAccounts: ComputedAccountWithMeta[];
+    showZeroAccounts: boolean;
+    onToggleZeroAccounts: () => void;
     failingAsserts: FailingAssert[];
     expiringBanksLabel: string[];
     uncategorizedCount: number;
@@ -51,6 +53,8 @@
     totalAccountsCount,
     activeAccounts,
     hiddenAccounts,
+    showZeroAccounts,
+    onToggleZeroAccounts,
     failingAsserts,
     expiringBanksLabel,
     uncategorizedCount,
@@ -72,15 +76,17 @@
   }: Props = $props();
 
   const MASK = '••• •••,••';
-  let showZeroAccounts = $state(false);
+  const CRYPTO_CURRENCIES = new Set(['BTC', 'ETH', 'SOL', 'DOGE']);
   let showHidden = $state(false);
 
-  let nonZeroAccounts = $derived(
-    activeAccounts.filter((a) => Math.abs(a.balance) >= 0.005 || a.failedAssertsCount > 0),
-  );
-  let zeroBalanceAccounts = $derived(
-    activeAccounts.filter((a) => Math.abs(a.balance) < 0.005 && a.failedAssertsCount === 0),
-  );
+  function isZeroBalance(a: ComputedAccountWithMeta): boolean {
+    if (a.failedAssertsCount > 0) return false;
+    const eps = CRYPTO_CURRENCIES.has(a.currency) ? 1e-8 : 0.005;
+    return Math.abs(a.balance) < eps;
+  }
+
+  let nonZeroAccounts = $derived(activeAccounts.filter((a) => !isZeroBalance(a)));
+  let zeroBalanceAccounts = $derived(activeAccounts.filter((a) => isZeroBalance(a)));
 
   const AVATAR_COLORS = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#ea580c'];
   function avatarColor(name: string): string {
@@ -290,7 +296,7 @@
         <button
           type="button"
           class="hidden-toggle"
-          onclick={() => (showZeroAccounts = !showZeroAccounts)}
+          onclick={onToggleZeroAccounts}
         >
           {showZeroAccounts ? '▾' : '▸'} Konta z saldem 0 ({zeroBalanceAccounts.length})
         </button>

@@ -28,12 +28,22 @@
     onClose,
   }: Props = $props();
 
+  const CRYPTO_CURRENCIES = new Set(['BTC', 'ETH', 'SOL', 'DOGE']);
   let newPresetName = $state('');
+  let showZero = $state(false);
   let showHidden = $state(false);
   let saving = $state(false);
 
+  function isZeroBalance(a: ComputedAccountWithMeta): boolean {
+    if (a.failedAssertsCount > 0) return false;
+    const eps = CRYPTO_CURRENCIES.has(a.currency) ? 1e-8 : 0.005;
+    return Math.abs(a.balance) < eps;
+  }
+
   let selectedSet = $derived(new Set(selectedAccountIds));
-  let visibleAccounts = $derived(accounts.filter((a) => !a.hidden));
+  let activeAccounts = $derived(accounts.filter((a) => !a.hidden));
+  let nonZeroAccounts = $derived(activeAccounts.filter((a) => !isZeroBalance(a)));
+  let zeroBalanceAccounts = $derived(activeAccounts.filter((a) => isZeroBalance(a)));
   let hiddenAccounts = $derived(accounts.filter((a) => a.hidden));
 
   async function handleSavePreset(e: Event) {
@@ -124,7 +134,7 @@
     </form>
 
     <div class="acc-scroll">
-      {#each visibleAccounts as acc (acc.id)}
+      {#each nonZeroAccounts as acc (acc.id)}
         <label class="acc-check-row">
           <span class="acc-check-left">
             <input
@@ -138,9 +148,30 @@
         </label>
       {/each}
 
+      {#if zeroBalanceAccounts.length > 0}
+        <button type="button" class="hid-toggle" onclick={() => (showZero = !showZero)}>
+          {showZero ? '▾' : '▸'} Konta z saldem 0 ({zeroBalanceAccounts.length})
+        </button>
+        {#if showZero}
+          {#each zeroBalanceAccounts as acc (acc.id)}
+            <label class="acc-check-row muted">
+              <span class="acc-check-left">
+                <input
+                  type="checkbox"
+                  checked={selectedSet.size === 0 || selectedSet.has(acc.id)}
+                  onchange={() => onToggleAccount(acc.id)}
+                />
+                <span class="acc-check-name">{acc.name}</span>
+              </span>
+              <span class="mono acc-check-bal">{formatMoney(acc.balance, acc.currency)}</span>
+            </label>
+          {/each}
+        {/if}
+      {/if}
+
       {#if hiddenAccounts.length > 0}
         <button type="button" class="hid-toggle" onclick={() => (showHidden = !showHidden)}>
-          {showHidden ? '▾' : '▸'} Ukryte / Zamknięte ({hiddenAccounts.length})
+          {showHidden ? '▾' : '▸'} Zarchiwizowane / Zamknięte ({hiddenAccounts.length})
         </button>
         {#if showHidden}
           {#each hiddenAccounts as acc (acc.id)}

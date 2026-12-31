@@ -208,6 +208,7 @@
     dateTo: '',
   });
   let visibleRowLimit = $state(250);
+  let showZeroBalanceAccounts = $state(false);
   let showHiddenAccounts = $state(false);
   let showAllReconciliationAlerts = $state(false);
 
@@ -372,8 +373,28 @@
     Object.fromEntries(reconciliation.accountsWithMeta.map((a) => [a.id, a]))
   );
 
+  const CRYPTO_CURRENCIES = new Set(['BTC', 'ETH', 'SOL', 'DOGE']);
+
+  function isZeroBalanceAccount(acc: { balance: number; currency: string; failedAssertsCount: number }): boolean {
+    if (acc.failedAssertsCount > 0) return false;
+    const eps = CRYPTO_CURRENCIES.has(acc.currency) ? 1e-8 : 0.005;
+    return Math.abs(acc.balance) < eps;
+  }
+
+  let hiddenZeroAccountsCount = $derived(
+    reconciliation.accountsWithMeta.filter((a) => !a.hidden && isZeroBalanceAccount(a)).length
+  );
+
+  let hiddenArchivedAccountsCount = $derived(
+    reconciliation.accountsWithMeta.filter((a) => a.hidden).length
+  );
+
   let visibleAccounts = $derived(
-    reconciliation.accountsWithMeta.filter((a) => showHiddenAccounts || !a.hidden)
+    reconciliation.accountsWithMeta.filter((a) => {
+      if (a.hidden && !showHiddenAccounts) return false;
+      if (!a.hidden && isZeroBalanceAccount(a) && !showZeroBalanceAccounts) return false;
+      return true;
+    })
   );
 
   let selectedAccountIds = $derived(
@@ -557,8 +578,6 @@
     if (activePresetId === id) applyBuiltinPreset('all');
     notify('Usunięto preset');
   }
-
-  const CRYPTO_CURRENCIES = new Set(['BTC', 'ETH', 'SOL', 'DOGE']);
 
   // "Revolut PLN", "Revolut EUR", "Revolut USD" share the "revolut" family.
   function accountFamily(name: string): string {
@@ -2151,9 +2170,15 @@
     </div>
 
     <div class="sidebar-footer">
+      {#if hiddenZeroAccountsCount > 0 || showZeroBalanceAccounts}
+        <label class="toggle-hidden">
+          <input type="checkbox" bind:checked={showZeroBalanceAccounts} />
+          <span>Pokaż konta z saldem 0 ({hiddenZeroAccountsCount})</span>
+        </label>
+      {/if}
       <label class="toggle-hidden">
         <input type="checkbox" bind:checked={showHiddenAccounts} />
-        <span>Pokaż ukryte konta</span>
+        <span>Pokaż zarchiwizowane ({hiddenArchivedAccountsCount})</span>
       </label>
     </div>
   </aside>
@@ -2297,6 +2322,8 @@
           totalAccountsCount={accountsList.length}
           activeAccounts={scopedActiveAccounts}
           hiddenAccounts={scopedHiddenAccounts}
+          showZeroAccounts={showZeroBalanceAccounts}
+          onToggleZeroAccounts={() => (showZeroBalanceAccounts = !showZeroBalanceAccounts)}
           failingAsserts={scopedFailingAsserts}
           expiringBanksLabel={expiringBankLinks.map((l) => l.aspspName || 'Bank')}
           uncategorizedCount={scopedUncategorizedCount}
@@ -3590,6 +3617,9 @@
     border-top: 1px solid var(--border-subtle);
     font-size: 12px;
     color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 
   .toggle-hidden {
