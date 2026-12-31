@@ -790,6 +790,8 @@ export interface SankeyNodeItem {
   share: number;
   color: string;
   kind: 'income' | 'deficit' | 'expense' | 'savings';
+  /** Number of distinct subcategories inside this top-level expense group (>1 means expandable). */
+  subCount?: number;
 }
 
 export interface CashflowSankeyData {
@@ -801,6 +803,31 @@ export interface CashflowSankeyData {
   targets: SankeyNodeItem[];
 }
 
+export interface SankeyGroupDrilldownData {
+  groupName: string;
+  total: number;
+  shareOfExpense: number;
+  subcategories: Array<{
+    name: string;
+    fullCategory: string;
+    amount: number;
+    share: number;
+    color: string;
+  }>;
+  payees: Array<{
+    name: string;
+    amount: number;
+    share: number;
+    color: string;
+  }>;
+  links: Array<{
+    subIndex: number;
+    payeeIndex: number;
+    amount: number;
+    color: string;
+  }>;
+}
+
 /** Builds balanced left->center->right cashflow Sankey data (Income sources -> Budget -> Expense groups + Savings). */
 export function buildCashflowSankey(
   transactions: EnrichedTransaction[],
@@ -809,6 +836,7 @@ export function buildCashflowSankey(
 ): CashflowSankeyData {
   const incMap = new Map<string, number>();
   const expMap = new Map<string, number>();
+  const subSets = new Map<string, Set<string>>();
   let totalIncome = 0;
   let totalExpense = 0;
 
@@ -820,8 +848,15 @@ export function buildCashflowSankey(
       totalIncome += val;
     } else if (isExpenseRow(t)) {
       const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
-      const key = topLevelCategory(t.categoryName || 'Inne');
+      const fullCat = t.categoryName || 'Inne';
+      const key = topLevelCategory(fullCat);
       expMap.set(key, (expMap.get(key) || 0) + val);
+      let s = subSets.get(key);
+      if (!s) {
+        s = new Set();
+        subSets.set(key, s);
+      }
+      s.add(fullCat);
       totalExpense += val;
     }
   }
@@ -890,6 +925,7 @@ export function buildCashflowSankey(
       share: Math.round((val / totalFlow) * 1000) / 10,
       color: EDITORIAL_PALETTE[i % (EDITORIAL_PALETTE.length - 1)]!,
       kind: 'expense',
+      subCount: subSets.get(name)?.size ?? 0,
     });
   });
   if (restExp > 0.01) {
@@ -910,6 +946,122 @@ export function buildCashflowSankey(
     netSavings: roundCurrency(totalIncome - totalExpense, baseCurrency),
     sources,
     targets,
+  };
+}
+
+/**
+ * Interactive Sankey drill-down for a selected top-level expense group:
+ * Group -> Subcategories (center) -> Top Payees (right), with exact Subcategory->Payee links.
+ */
+export function buildSankeyGroupDrilldown(
+  transactions: EnrichedTransaction[],
+  groupName: string,
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+): SankeyGroupDrilldownData {
+  let allExpense = 0;
+  let groupTotal = 0;
+  const subTotals = new Map<string, number>();
+  const payeeTotals = new Map<string, number>();
+  const pairTotals = new Map<string, number>();
+
+  for (const t of transactions) {
+    if (!isExpenseRow(t)) continue;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    allExpense += val;
+    const fullCat = t.categoryName || 'Inne';
+    if (topLevelCategory(fullCat) !== groupName) continue;
+
+    groupTotal += val;
+    subTotals.set(fullCat, (subTotals.get(fullCat) || 0) + val);
+    const payee = (t.payee || t.memo || 'Inny odbiorca').trim().slice(0, 32) || 'Inny odbiorca';
+    payeeTotals.set(payee, (payeeTotals.get(payee) || 0) + val);
+    const pairKey = `${fullCat}\u0000${payee}`;
+    pairTotals.set(pairKey, (pairTotals.get(pairKey) || 0) + val);
+  }
+
+  if (groupTotal <= 0.01) {
+    return { groupName, total: 0, shareOfExpense: 0, subcategories: [], payees: [], links: [] };
+  }
+
+  const sortedSubs = [...subTotals.entries()].sort((a, b) => b[1] - a[1]);
+  const topSubs = sortedSubs.slice(0, 7);
+  const restSubVal = sortedSubs.slice(7).reduce((s, [, v]) => s + v, 0);
+  const subIndexMap = new Map<string, number>();
+  const subcategories = topSubs.map(([full, amt], i) => {
+    subIndexMap.set(full, i);
+    const shortName = full.includes(':') ? full.slice(full.indexOf(':') + 1) : full;
+    return {
+      name: shortName,
+      fullCategory: full,
+      amount: roundCurrency(amt, baseCurrency),
+      share: Math.round((amt / groupTotal) * 1000) / 10,
+      color: EDITORIAL_PALETTE[i % (EDITORIAL_PALETTE.length - 1)]!,
+    };
+  });
+  const otherSubIdx = restSubVal > 0.01 ? subcategories.length : -1;
+  if (restSubVal > 0.01) {
+    subcategories.push({
+      name: 'Pozostałe podkategorie',
+      fullCategory: '',
+      amount: roundCurrency(restSubVal, baseCurrency),
+      share: Math.round((restSubVal / groupTotal) * 1000) / 10,
+      color: '#64748b',
+    });
+  }
+
+  const sortedPayees = [...payeeTotals.entries()].sort((a, b) => b[1] - a[1]);
+  const topPayees = sortedPayees.slice(0, 7);
+  const restPayeeVal = sortedPayees.slice(7).reduce((s, [, v]) => s + v, 0);
+  const payeeIndexMap = new Map<string, number>();
+  const payees = topPayees.map(([name, amt], i) => {
+    payeeIndexMap.set(name, i);
+    return {
+      name,
+      amount: roundCurrency(amt, baseCurrency),
+      share: Math.round((amt / groupTotal) * 1000) / 10,
+      color: EDITORIAL_PALETTE[(i + 2) % (EDITORIAL_PALETTE.length - 1)]!,
+    };
+  });
+  const otherPayeeIdx = restPayeeVal > 0.01 ? payees.length : -1;
+  if (restPayeeVal > 0.01) {
+    payees.push({
+      name: 'Pozostali odbiorcy',
+      amount: roundCurrency(restPayeeVal, baseCurrency),
+      share: Math.round((restPayeeVal / groupTotal) * 1000) / 10,
+      color: '#64748b',
+    });
+  }
+
+  const aggLinks = new Map<string, number>();
+  for (const [pairKey, amt] of pairTotals) {
+    const [full, payee] = pairKey.split('\u0000') as [string, string];
+    const si = subIndexMap.has(full) ? subIndexMap.get(full)! : otherSubIdx;
+    const pi = payeeIndexMap.has(payee) ? payeeIndexMap.get(payee)! : otherPayeeIdx;
+    if (si < 0 || pi < 0) continue;
+    const k = `${si}:${pi}`;
+    aggLinks.set(k, (aggLinks.get(k) || 0) + amt);
+  }
+
+  const links = [...aggLinks.entries()]
+    .map(([k, amt]) => {
+      const [si, pi] = k.split(':').map(Number) as [number, number];
+      return {
+        subIndex: si,
+        payeeIndex: pi,
+        amount: roundCurrency(amt, baseCurrency),
+        color: subcategories[si]?.color || '#64748b',
+      };
+    })
+    .sort((a, b) => a.subIndex - b.subIndex || b.amount - a.amount);
+
+  return {
+    groupName,
+    total: roundCurrency(groupTotal, baseCurrency),
+    shareOfExpense: allExpense > 0 ? Math.round((groupTotal / allExpense) * 1000) / 10 : 0,
+    subcategories,
+    payees,
+    links,
   };
 }
 

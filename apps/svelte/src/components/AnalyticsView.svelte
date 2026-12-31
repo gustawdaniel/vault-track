@@ -7,6 +7,7 @@
     buildLargestExpenses,
     buildMonthlySeasonality,
     buildNetWorthSeries,
+    buildSankeyGroupDrilldown,
     buildSpendingHeatmap,
     buildTopPayees,
     buildWeekdaySpending,
@@ -16,6 +17,7 @@
     formatBenchmarkAmount,
     type SpendingHeatmapDay,
   } from '../lib/analytics';
+  import AnalyticsScienceSection from './AnalyticsScienceSection.svelte';
   import {
     buildCashflowAnalytics,
     formatMoney,
@@ -79,10 +81,17 @@
   let selectedSavIdx = $state<number | null>(null);
   let selectedHeatDay = $state<SpendingHeatmapDay | null>(null);
   let hoveredSankey = $state<string | null>(null);
+  let sankeyFocusGroup = $state<string | null>(null);
+  let anSection = $state<'all' | 'core' | 'clusters' | 'lab'>('all');
   let evoScale = $state<'abs' | 'pct'>('abs');
   let evoMode = $state<'group' | 'detail'>('group');
   let evoChartType = $state<'bars' | 'area'>('bars');
   let donutMode = $state<'group' | 'detail'>('group');
+
+  // Responsive container widths so SVGs fill 100% edge-to-edge on desktop without centering
+  let evoWrapW = $state(920);
+  let sankeyWrapW = $state(920);
+  let nwWrapW = $state(520);
 
   const convertBaseToPln = (val: number) => convertCurrency(val, baseCurrency, 'PLN');
 
@@ -265,10 +274,10 @@
     ),
   );
 
-  const EVO_W = 700;
-  const EVO_H = 220;
-  const EVO_PAD_L = 44;
-  const EVO_PAD_R = 10;
+  let EVO_W = $derived(Math.max(460, Math.round(evoWrapW)));
+  const EVO_H = 230;
+  const EVO_PAD_L = 46;
+  const EVO_PAD_R = 12;
   const EVO_PAD_T = 12;
   const EVO_PAD_B = 26;
   let evoGeometry = $derived.by(() => {
@@ -287,7 +296,7 @@
     }
 
     const stepW = plotW / periods.length;
-    const barW = Math.max(3, Math.min(34, stepW * 0.72));
+    const barW = Math.max(4, Math.min(48, stepW * 0.74));
     const xs = periods.map((_, i) => EVO_PAD_L + stepW * i + stepW / 2);
 
     const maxY = evoScale === 'pct' ? 100 : (evolution.maxPeriodTotal || 1);
@@ -355,43 +364,50 @@
         ]!,
   );
 
-  // Sankey cashflow diagram
+  // Sankey cashflow diagram (with interactive subcategory drill-down)
   let sankey = $derived(buildCashflowSankey(rangedTransactions, baseCurrency, convertCurrency));
-  const SK_W = 680;
-  const SK_H = 260;
-  const SK_TOP = 18;
+  let sankeyDrill = $derived(
+    sankeyFocusGroup
+      ? buildSankeyGroupDrilldown(rangedTransactions, sankeyFocusGroup, baseCurrency, convertCurrency)
+      : null,
+  );
+  let SK_W = $derived(Math.max(580, Math.round(sankeyWrapW)));
+  const SK_H = 275;
+  const SK_TOP = 20;
   const SK_BOT = 14;
+
+  const bezierBand = (x0: number, y0t: number, y0b: number, x1: number, y1t: number, y1b: number) => {
+    const mx = (x0 + x1) / 2;
+    return `M ${x0} ${y0t.toFixed(1)} C ${mx} ${y0t.toFixed(1)}, ${mx} ${y1t.toFixed(1)}, ${x1} ${y1t.toFixed(1)} L ${x1} ${y1b.toFixed(1)} C ${mx} ${y1b.toFixed(1)}, ${mx} ${y0b.toFixed(1)}, ${x0} ${y0b.toFixed(1)} Z`;
+  };
+
   let sankeyLayout = $derived.by(() => {
     if (sankey.totalFlow <= 0) {
       return { left: [], right: [], centerX: SK_W / 2 - 6, centerW: 12, centerY: SK_TOP, centerH: 100, linksLeft: [], linksRight: [] };
     }
     const usableH = SK_H - SK_TOP - SK_BOT;
     const gap = 8;
+    const sidePad = Math.min(185, Math.max(138, Math.round(SK_W * 0.19)));
 
     const layoutColumn = (items: typeof sankey.sources, x: number) => {
       const totalGap = Math.max(0, items.length - 1) * gap;
       const avail = Math.max(40, usableH - totalGap);
       let y = SK_TOP;
       return items.map((item) => {
-        const h = Math.max(10, (item.amount / sankey.totalFlow) * avail);
+        const h = Math.max(12, (item.amount / sankey.totalFlow) * avail);
         const node = { ...item, x, y, h };
         y += h + gap;
         return node;
       });
     };
 
-    const left = layoutColumn(sankey.sources, 134);
-    const right = layoutColumn(sankey.targets, SK_W - 146);
+    const left = layoutColumn(sankey.sources, sidePad);
+    const right = layoutColumn(sankey.targets, SK_W - sidePad - 12);
 
     const centerX = SK_W / 2 - 6;
     const centerW = 12;
-    const centerH = Math.min(usableH, Math.max(80, usableH * 0.82));
+    const centerH = Math.min(usableH, Math.max(84, usableH * 0.84));
     const centerY = SK_TOP + (usableH - centerH) / 2;
-
-    const bezierBand = (x0: number, y0t: number, y0b: number, x1: number, y1t: number, y1b: number) => {
-      const mx = (x0 + x1) / 2;
-      return `M ${x0} ${y0t.toFixed(1)} C ${mx} ${y0t.toFixed(1)}, ${mx} ${y1t.toFixed(1)}, ${x1} ${y1t.toFixed(1)} L ${x1} ${y1b.toFixed(1)} C ${mx} ${y1b.toFixed(1)}, ${mx} ${y0b.toFixed(1)}, ${x0} ${y0b.toFixed(1)} Z`;
-    };
 
     let cyLeft = centerY;
     const linksLeft = left.map((n) => {
@@ -410,6 +426,59 @@
     });
 
     return { left, right, centerX, centerW, centerY, centerH, linksLeft, linksRight };
+  });
+
+  // 3-column Sankey drill-down layout: Focused Group -> Subcategories -> Top Payees
+  let sankeyDrillLayout = $derived.by(() => {
+    if (!sankeyDrill || sankeyDrill.total <= 0) return null;
+    const usableH = SK_H - SK_TOP - SK_BOT;
+    const gap = 8;
+    const leftX = Math.min(165, Math.max(118, Math.round(SK_W * 0.16)));
+    const midX = Math.round(SK_W * 0.5) - 6;
+    const rightX = SK_W - Math.min(195, Math.max(145, Math.round(SK_W * 0.21)));
+
+    const groupH = Math.min(usableH, Math.max(90, usableH * 0.82));
+    const groupY = SK_TOP + (usableH - groupH) / 2;
+
+    const layoutList = <T extends { amount: number }>(items: T[], x: number) => {
+      const totalGap = Math.max(0, items.length - 1) * gap;
+      const avail = Math.max(40, usableH - totalGap);
+      let y = SK_TOP;
+      return items.map((it) => {
+        const h = Math.max(12, (it.amount / sankeyDrill.total) * avail);
+        const node = { ...it, x, y, h };
+        y += h + gap;
+        return node;
+      });
+    };
+
+    const subs = layoutList(sankeyDrill.subcategories, midX);
+    const payees = layoutList(sankeyDrill.payees, rightX);
+
+    let gCursor = groupY;
+    const linksGroupToSub = subs.map((sub, i) => {
+      const gh = (sub.amount / sankeyDrill.total) * groupH;
+      const path = bezierBand(leftX + 12, gCursor, gCursor + gh, sub.x, sub.y, sub.y + sub.h);
+      gCursor += gh;
+      return { key: `GS-${i}`, sub, path };
+    });
+
+    const subCursors = subs.map((s) => s.y);
+    const payeeCursors = payees.map((p) => p.y);
+    const linksSubToPayee = sankeyDrill.links.map((l, i) => {
+      const sNode = subs[l.subIndex]!;
+      const pNode = payees[l.payeeIndex]!;
+      const sh = (l.amount / Math.max(0.01, sNode.amount)) * sNode.h;
+      const ph = (l.amount / Math.max(0.01, pNode.amount)) * pNode.h;
+      const sy = subCursors[l.subIndex]!;
+      const py = payeeCursors[l.payeeIndex]!;
+      subCursors[l.subIndex] = sy + sh;
+      payeeCursors[l.payeeIndex] = py + ph;
+      const path = bezierBand(sNode.x + 12, sy, sy + sh, pNode.x, py, py + ph);
+      return { key: `SP-${i}`, sub: sNode, payee: pNode, amount: l.amount, color: l.color, path };
+    });
+
+    return { leftX, groupY, groupH, subs, payees, linksGroupToSub, linksSubToPayee };
   });
 
   // Savings Rate per period
@@ -477,13 +546,16 @@
   const fmtBench = (amount: number, date = today) =>
     formatBenchmarkAmount(amount, date, benchmark, baseCurrency, history, convertBaseToPln).formatted;
 
-  // SVG Net Worth geometry with Y-axis ticks & period delta
-  const NW_W = 420;
-  const NW_H = 175;
-  const NW_PAD_L = 44;
+  // SVG Net Worth geometry with Y-axis ticks & period delta (responsive full-width)
+  let NW_W = $derived(Math.max(360, Math.round(nwWrapW)));
+  const NW_H = 185;
+  const NW_PAD_L = 46;
   const NW_PAD_R = 12;
   const NW_PAD_T = 12;
   const NW_PAD_B = 24;
+  let currentNetWorthTotal = $derived(
+    netWorthSeries.length > 0 ? netWorthSeries[netWorthSeries.length - 1]!.total : totalPositiveAssets,
+  );
   let nwGeometry = $derived.by(() => {
     if (netWorthSeries.length === 0) {
       return { pts: [] as Array<{ x: number; y: number; i: number }>, line: '', area: '', yTicks: [] as Array<{ y: number; label: string }>, delta: null as null | { diff: number; pct: number | null } };
@@ -604,6 +676,12 @@
           </button>
         {/each}
       </div>
+      <div class="section-pills">
+        <button type="button" class="pill" class:active={anSection === 'all'} onclick={() => (anSection = 'all')}>Wszystko</button>
+        <button type="button" class="pill" class:active={anSection === 'core'} onclick={() => (anSection = 'core')}>Przepływy & Trendy</button>
+        <button type="button" class="pill" class:active={anSection === 'clusters'} onclick={() => (anSection = 'clusters')}>Klastry (TF-IDF)</button>
+        <button type="button" class="pill" class:active={anSection === 'lab'} onclick={() => (anSection = 'lab')}>Laboratorium</button>
+      </div>
     </div>
 
     <div class="kpi-grid">
@@ -634,6 +712,7 @@
     </div>
   </section>
 
+  {#if anSection === 'all' || anSection === 'core'}
   <!-- FULL-WIDTH: ADAPTIVE CATEGORY EVOLUTION (STACKED BARS / AREA) -->
   <section class="neo-card">
     <div class="card-head">
@@ -688,7 +767,8 @@
         {/each}
       </div>
 
-      <svg class="wide-svg" viewBox="0 0 {EVO_W} {EVO_H}" role="img" aria-label="Ewolucja kategorii w czasie">
+      <div class="svg-wrap" bind:clientWidth={evoWrapW}>
+      <svg class="wide-svg" width={EVO_W} height={EVO_H} viewBox="0 0 {EVO_W} {EVO_H}" role="img" aria-label="Ewolucja kategorii w czasie">
         <!-- Y-axis gridlines & labels -->
         {#each evoGeometry.yTicks as tick (tick.label + tick.y)}
           <line x1={EVO_PAD_L} y1={tick.y} x2={EVO_W - EVO_PAD_R} y2={tick.y} stroke="var(--border-subtle)" stroke-dasharray="2 3" />
@@ -730,7 +810,8 @@
         {#each evolution.periods as p, i (p.key)}
           {@const x = evoGeometry.xs[i]!}
           {@const isSel = activeEvoPeriod?.key === p.key}
-          {@const stepLabel = Math.max(1, Math.ceil(evolution.periods.length / 8))}
+          {@const maxLabels = Math.max(5, Math.floor(EVO_W / 68))}
+          {@const stepLabel = Math.max(1, Math.ceil(evolution.periods.length / maxLabels))}
           {@const showLbl = i === 0 || i === evolution.periods.length - 1 || i % stepLabel === 0}
           <g
             class="nw-pt"
@@ -767,6 +848,7 @@
           </g>
         {/each}
       </svg>
+      </div>
 
       {#if activeEvoPeriod}
         <div class="touch-popover evo-pop mono">
@@ -795,25 +877,165 @@
     {/if}
   </section>
 
-  <!-- FULL-WIDTH: CASHFLOW SANKEY DIAGRAM -->
+  <!-- FULL-WIDTH: CASHFLOW SANKEY DIAGRAM (WITH INTERACTIVE SUBCATEGORY DRILL-DOWN) -->
   <section class="neo-card">
     <div class="card-head">
       <div>
-        <h2>Przepływ pieniędzy (Sankey)</h2>
-        <p class="card-sub">Źródła wpływów → budżet → grupy wydatków i oszczędności</p>
+        <h2>
+          {#if sankeyFocusGroup}
+            Przepływ pieniędzy: {sankeyFocusGroup} → Podkategorie → Odbiorcy
+          {:else}
+            Przepływ pieniędzy (Sankey)
+          {/if}
+        </h2>
+        <p class="card-sub">
+          {#if sankeyFocusGroup && sankeyDrill}
+            {sankeyDrill.shareOfExpense}% wszystkich wydatków ({formatMoney(sankeyDrill.total, baseCurrency)}) · kliknij podkategorię lub odbiorcę, aby otworzyć księgę
+          {:else}
+            Źródła wpływów → budżet → grupy wydatków · kliknij grupę po prawej, aby rozwinąć podkategorie
+          {/if}
+        </p>
       </div>
-      {#if sankey.totalFlow > 0}
-        <span class="mono sankey-summary" class:pos={sankey.netSavings >= 0} class:neg={sankey.netSavings < 0}>
-          {sankey.netSavings >= 0 ? 'Nadwyżka +' : 'Deficyt '}{formatMoney(sankey.netSavings, baseCurrency)}
-        </span>
-      {/if}
+      <div class="head-toggles">
+        {#if sankeyFocusGroup}
+          <button type="button" class="pill" onclick={() => (sankeyFocusGroup = null)}>
+            ← Wszystkie grupy
+          </button>
+          <button type="button" class="pill active" onclick={() => sankeyFocusGroup && onDrillCategory(sankeyFocusGroup)}>
+            Księga: {sankeyFocusGroup} →
+          </button>
+        {:else if sankey.totalFlow > 0}
+          <span class="mono sankey-summary" class:pos={sankey.netSavings >= 0} class:neg={sankey.netSavings < 0}>
+            {sankey.netSavings >= 0 ? 'Nadwyżka +' : 'Deficyt '}{formatMoney(sankey.netSavings, baseCurrency)}
+          </span>
+        {/if}
+      </div>
     </div>
 
     {#if sankey.totalFlow <= 0}
       <p class="empty-msg">Brak przepływów w wybranym zakresie.</p>
+    {:else if sankeyFocusGroup && sankeyDrill && sankeyDrillLayout}
+      <div class="sankey-wrap" bind:clientWidth={sankeyWrapW}>
+        <svg class="sankey-svg" width={SK_W} height={SK_H} viewBox="0 0 {SK_W} {SK_H}" role="img" aria-label="Sankey podkategorie dla {sankeyFocusGroup}">
+          {#each sankeyDrillLayout.linksGroupToSub as l (l.key)}
+            <path
+              d={l.path}
+              fill={l.sub.color}
+              fill-opacity={hoveredSankey && hoveredSankey !== l.key ? 0.15 : 0.48}
+              role="button"
+              tabindex="0"
+              class="nw-pt"
+              onmouseenter={() => (hoveredSankey = l.key)}
+              onmouseleave={() => (hoveredSankey = null)}
+              onclick={() => l.sub.fullCategory && onDrillCategory(l.sub.fullCategory)}
+              onkeydown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && l.sub.fullCategory) onDrillCategory(l.sub.fullCategory);
+              }}
+            />
+          {/each}
+
+          {#each sankeyDrillLayout.linksSubToPayee as l (l.key)}
+            <path
+              d={l.path}
+              fill={l.color}
+              fill-opacity={hoveredSankey && hoveredSankey !== l.key ? 0.12 : 0.38}
+              role="button"
+              tabindex="0"
+              class="nw-pt"
+              onmouseenter={() => (hoveredSankey = l.key)}
+              onmouseleave={() => (hoveredSankey = null)}
+              onclick={() => l.payee.name !== 'Pozostali odbiorcy' && onDrillPayee(l.payee.name)}
+              onkeydown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && l.payee.name !== 'Pozostali odbiorcy') onDrillPayee(l.payee.name);
+              }}
+            />
+          {/each}
+
+          <!-- Left column: focused group -->
+          <g
+            class="nw-pt"
+            role="button"
+            tabindex="0"
+            onclick={() => (sankeyFocusGroup = null)}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') sankeyFocusGroup = null;
+            }}
+          >
+            <rect
+              x={sankeyDrillLayout.leftX}
+              y={sankeyDrillLayout.groupY}
+              width="12"
+              height={sankeyDrillLayout.groupH}
+              fill="var(--accent-primary)"
+            />
+            <text
+              x={sankeyDrillLayout.leftX - 8}
+              y={sankeyDrillLayout.groupY + sankeyDrillLayout.groupH / 2 - 3}
+              text-anchor="end"
+              font-size="11.5"
+              font-weight="700"
+              fill="var(--accent-primary)"
+            >
+              ← {sankeyDrill.groupName}
+            </text>
+            <text
+              x={sankeyDrillLayout.leftX - 8}
+              y={sankeyDrillLayout.groupY + sankeyDrillLayout.groupH / 2 + 11}
+              text-anchor="end"
+              font-size="10"
+              fill="var(--text-muted)"
+              class="mono"
+            >
+              {formatMoney(sankeyDrill.total, baseCurrency)}
+            </text>
+          </g>
+
+          <!-- Center column: subcategories -->
+          {#each sankeyDrillLayout.subs as s (s.name)}
+            <g
+              class="nw-pt"
+              role="button"
+              tabindex="0"
+              onclick={() => s.fullCategory && onDrillCategory(s.fullCategory)}
+              onkeydown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && s.fullCategory) onDrillCategory(s.fullCategory);
+              }}
+            >
+              <rect x={s.x} y={s.y} width="12" height={s.h} fill={s.color} />
+              <text x={s.x - 6} y={s.y + s.h / 2 - 1} text-anchor="end" font-size="10.5" font-weight="700" fill="var(--text-primary)">
+                {s.name.slice(0, 18)}
+              </text>
+              <text x={s.x - 6} y={s.y + s.h / 2 + 10} text-anchor="end" font-size="9.5" fill="var(--text-muted)" class="mono">
+                {s.share}% · {formatMoney(s.amount, baseCurrency)}
+              </text>
+            </g>
+          {/each}
+
+          <!-- Right column: top payees -->
+          {#each sankeyDrillLayout.payees as p (p.name)}
+            <g
+              class="nw-pt"
+              role="button"
+              tabindex="0"
+              onclick={() => p.name !== 'Pozostali odbiorcy' && onDrillPayee(p.name)}
+              onkeydown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && p.name !== 'Pozostali odbiorcy') onDrillPayee(p.name);
+              }}
+            >
+              <rect x={p.x} y={p.y} width="12" height={p.h} fill={p.color} />
+              <text x={p.x + 18} y={p.y + p.h / 2 - 1} text-anchor="start" font-size="10.5" font-weight="700" fill="var(--text-primary)">
+                {p.name.slice(0, 22)}
+              </text>
+              <text x={p.x + 18} y={p.y + p.h / 2 + 10} text-anchor="start" font-size="9.5" fill="var(--text-muted)" class="mono">
+                {p.share}% · {formatMoney(p.amount, baseCurrency)}
+              </text>
+            </g>
+          {/each}
+        </svg>
+      </div>
     {:else}
-      <div class="sankey-wrap">
-        <svg class="sankey-svg" viewBox="0 0 {SK_W} {SK_H}" role="img" aria-label="Diagram przepływu pieniędzy Sankey">
+      <div class="sankey-wrap" bind:clientWidth={sankeyWrapW}>
+        <svg class="sankey-svg" width={SK_W} height={SK_H} viewBox="0 0 {SK_W} {SK_H}" role="img" aria-label="Diagram przepływu pieniędzy Sankey">
           {#each sankeyLayout.linksLeft as l (l.key)}
             <path
               d={l.path}
@@ -840,9 +1062,18 @@
               class="nw-pt"
               onmouseenter={() => (hoveredSankey = r.key)}
               onmouseleave={() => (hoveredSankey = null)}
-              onclick={() => r.node.drillCategory && onDrillCategory(r.node.drillCategory)}
+              onclick={() => {
+                if (r.node.kind === 'expense' && r.node.drillCategory) {
+                  sankeyFocusGroup = r.node.drillCategory;
+                } else if (r.node.drillCategory) {
+                  onDrillCategory(r.node.drillCategory);
+                }
+              }}
               onkeydown={(e) => {
-                if ((e.key === 'Enter' || e.key === ' ') && r.node.drillCategory) onDrillCategory(r.node.drillCategory);
+                if (e.key === 'Enter' || e.key === ' ') {
+                  if (r.node.kind === 'expense' && r.node.drillCategory) sankeyFocusGroup = r.node.drillCategory;
+                  else if (r.node.drillCategory) onDrillCategory(r.node.drillCategory);
+                }
               }}
             />
           {/each}
@@ -856,7 +1087,7 @@
           />
           <text
             x={sankeyLayout.centerX + sankeyLayout.centerW / 2}
-            y={sankeyLayout.centerY - 5}
+            y={sankeyLayout.centerY - 6}
             text-anchor="middle"
             font-size="10"
             font-weight="700"
@@ -866,30 +1097,57 @@
           </text>
 
           {#each sankeyLayout.left as n (n.name)}
-            <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
-            <text x={n.x - 6} y={n.y + n.h / 2 - 2} text-anchor="end" font-size="10.5" font-weight="700" fill="var(--text-primary)">
-              {n.name.slice(0, 18)}
-            </text>
-            <text x={n.x - 6} y={n.y + n.h / 2 + 10} text-anchor="end" font-size="9.5" fill="var(--text-muted)">
-              {n.share}% · {formatMoney(n.amount, baseCurrency)}
-            </text>
+            <g
+              class="nw-pt"
+              role="button"
+              tabindex="0"
+              onclick={() => n.drillCategory && onDrillCategory(n.drillCategory)}
+              onkeydown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && n.drillCategory) onDrillCategory(n.drillCategory);
+              }}
+            >
+              <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
+              <text x={n.x - 6} y={n.y + n.h / 2 - 2} text-anchor="end" font-size="10.5" font-weight="700" fill="var(--text-primary)">
+                {n.name.slice(0, 20)}
+              </text>
+              <text x={n.x - 6} y={n.y + n.h / 2 + 10} text-anchor="end" font-size="9.5" fill="var(--text-muted)" class="mono">
+                {n.share}% · {formatMoney(n.amount, baseCurrency)}
+              </text>
+            </g>
           {/each}
 
           {#each sankeyLayout.right as n (n.name)}
-            <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
-            <text
-              x={n.x + 18}
-              y={n.y + n.h / 2 - 2}
-              text-anchor="start"
-              font-size="10.5"
-              font-weight="700"
-              fill={n.kind === 'savings' ? 'var(--income)' : 'var(--text-primary)'}
+            {@const expandable = n.kind === 'expense' && Boolean(n.drillCategory)}
+            <g
+              class="nw-pt"
+              role="button"
+              tabindex="0"
+              onclick={() => {
+                if (expandable) sankeyFocusGroup = n.drillCategory;
+                else if (n.drillCategory) onDrillCategory(n.drillCategory);
+              }}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  if (expandable) sankeyFocusGroup = n.drillCategory;
+                  else if (n.drillCategory) onDrillCategory(n.drillCategory);
+                }
+              }}
             >
-              {n.name.slice(0, 18)}
-            </text>
-            <text x={n.x + 18} y={n.y + n.h / 2 + 10} text-anchor="start" font-size="9.5" fill="var(--text-muted)">
-              {n.share}% · {formatMoney(n.amount, baseCurrency)}
-            </text>
+              <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
+              <text
+                x={n.x + 18}
+                y={n.y + n.h / 2 - 2}
+                text-anchor="start"
+                font-size="10.5"
+                font-weight="700"
+                fill={n.kind === 'savings' ? 'var(--income)' : 'var(--text-primary)'}
+              >
+                {n.name.slice(0, 18)}{expandable && (n.subCount ?? 0) > 1 ? ` ▸ (${n.subCount})` : expandable ? ' ▸' : ''}
+              </text>
+              <text x={n.x + 18} y={n.y + n.h / 2 + 10} text-anchor="start" font-size="9.5" fill="var(--text-muted)" class="mono">
+                {n.share}% · {formatMoney(n.amount, baseCurrency)}
+              </text>
+            </g>
           {/each}
         </svg>
       </div>
@@ -1014,7 +1272,8 @@
       {#if netWorthSeries.length === 0}
         <p class="empty-msg">Brak danych w wybranym zakresie.</p>
       {:else}
-        <svg class="nw-svg" viewBox="0 0 {NW_W} {NW_H}" role="img" aria-label="Wykres majątku netto">
+        <div class="svg-wrap" bind:clientWidth={nwWrapW}>
+        <svg class="nw-svg" width={NW_W} height={NW_H} viewBox="0 0 {NW_W} {NW_H}" role="img" aria-label="Wykres majątku netto">
           <defs>
             <linearGradient id="vtNwFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.26" />
@@ -1068,6 +1327,7 @@
             </g>
           {/each}
         </svg>
+        </div>
 
         {#if activeNwPoint}
           <div class="touch-popover mono">
@@ -1433,6 +1693,21 @@
       {/if}
     </section>
   </div>
+  {/if}
+
+  {#if anSection === 'all' || anSection === 'clusters' || anSection === 'lab'}
+    <AnalyticsScienceSection
+      {scopedTransactions}
+      {rangedTransactions}
+      {baseCurrency}
+      currentNetWorth={currentNetWorthTotal}
+      {dateTo}
+      {convertCurrency}
+      sectionMode={anSection === 'clusters' ? 'clusters' : anSection === 'lab' ? 'lab' : 'all'}
+      {onDrillCategory}
+      {onDrillPayee}
+    />
+  {/if}
 </div>
 
 <style>
@@ -1441,8 +1716,6 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px;
-    max-width: 1320px;
-    margin: 0 auto;
     width: 100%;
   }
 
@@ -1651,9 +1924,18 @@
     background: var(--bg-hover);
   }
 
+  .svg-wrap {
+    width: 100%;
+    overflow: hidden;
+  }
+  .section-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-left: auto;
+  }
   .wide-svg {
     width: 100%;
-    height: 215px;
     display: block;
     overflow: visible;
   }
@@ -1686,12 +1968,12 @@
     font-weight: 700;
   }
   .sankey-wrap {
+    width: 100%;
     overflow-x: auto;
   }
   .sankey-svg {
     width: 100%;
-    min-width: 540px;
-    height: 255px;
+    min-width: 560px;
     display: block;
   }
 
@@ -1751,7 +2033,6 @@
 
   .nw-svg {
     width: 100%;
-    height: 175px;
     display: block;
     overflow: visible;
   }
