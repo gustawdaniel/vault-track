@@ -2,11 +2,9 @@
   import { onMount } from 'svelte';
   import { manualSource, SOURCE_LABEL, sourcesOf } from './lib/sources';
   import TxDetails from './lib/TxDetails.svelte';
-  import DashboardView from './components/DashboardView.svelte';
   import AnalyticsView from './components/AnalyticsView.svelte';
   import SyncView from './components/SyncView.svelte';
   import PresetDrawer from './components/PresetDrawer.svelte';
-  import { buildMonthSpendingComparison } from './lib/analytics';
   import { zonedIso } from './lib/dates';
   import { uid } from 'uid';
   import QRCode from 'qrcode';
@@ -77,9 +75,9 @@
   let errorNotices = $state<Array<{ id: number; message: string; time: string; count: number }>>([]);
   let errorSeq = 0;
 
-  // Navigation: 'dashboard' | 'ledger' | 'analytics' | 'categories' | 'sync'
-  type Tab = 'dashboard' | 'ledger' | 'analytics' | 'categories' | 'sync';
-  let activeTab = $state<Tab>('dashboard');
+  // Navigation: 'ledger' | 'analytics' | 'categories' | 'sync'
+  type Tab = 'ledger' | 'analytics' | 'categories' | 'sync';
+  let activeTab = $state<Tab>('ledger');
   let syncSubTab = $state<'banks' | 'device' | 'mcp'>('banks');
   let presetDrawerOpen = $state(false);
   let activePresetId = $state<string>('all');
@@ -98,16 +96,16 @@
     localStorage.setItem('ocm-theme', theme);
   }
 
-  // --- Deep links: /?tab=dashboard&account=...&currency=PLN ---
+  // --- Deep links: /?tab=ledger&account=...&currency=PLN ---
   function readUrlState() {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
 
     const tab = params.get('tab');
     activeTab =
-      tab === 'dashboard' || tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync'
+      tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync'
         ? tab
-        : 'dashboard';
+        : 'ledger';
 
     const currency = params.get('currency');
     baseCurrency = currency && (ALL_CURRENCIES as readonly string[]).includes(currency)
@@ -414,16 +412,6 @@
         : [],
   );
 
-  let scopedActiveAccounts = $derived.by(() => {
-    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
-    return reconciliation.accountsWithMeta.filter((a) => !a.hidden && (!set || set.has(a.id)));
-  });
-
-  let scopedHiddenAccounts = $derived.by(() => {
-    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
-    return reconciliation.accountsWithMeta.filter((a) => a.hidden && (!set || set.has(a.id)));
-  });
-
   let activePresetLabel = $derived.by(() => {
     if (activePresetId === 'all' || selectedAccountIds.length === 0) return 'Wszystko';
     if (activePresetId === 'no-crypto') return 'Bez krypto';
@@ -444,6 +432,10 @@
     }
     return roundCurrency(sum, baseCurrency);
   });
+
+  let scopedNetWorthPln = $derived(
+    roundCurrency(convertCurrency(scopedNetWorth, baseCurrency, 'PLN'), 'PLN')
+  );
 
   let scopedTimelineItems = $derived(
     buildLedgerTimeline(
@@ -470,39 +462,10 @@
     scopedTimelineItems.flatMap((item) => (item.kind === 'transaction' ? [item.tx] : [])),
   );
 
-  let scopedRecentRows = $derived(
-    groupSplitRows(scopedTimelineItems, splitGroupSizes)
-      .filter((r): r is Extract<typeof r, { kind: 'transaction' | 'split' }> => r.kind === 'transaction' || r.kind === 'split')
-      .slice(0, 7),
-  );
-
-  let monthSpendingComparison = $derived(
-    buildMonthSpendingComparison(scopedEnrichedTransactions, baseCurrency, convertCurrency),
-  );
-
-  let scopedUncategorizedCount = $derived(
-    scopedEnrichedTransactions.filter((t) => !t.isTransfer && isUncategorizedCategory(t.categoryName)).length,
-  );
-
   let scopedFailingAsserts = $derived.by(() => {
     if (selectedAccountIds.length === 0) return reconciliation.failingAsserts;
     const set = new Set(selectedAccountIds);
     return reconciliation.failingAsserts.filter((f) => set.has(f.accountId));
-  });
-
-  let bankStatusByAccount = $derived.by(() => {
-    const map = new Map<string, { status: string; daysLeft: number | null; lastSyncAt: number | null; aspspName: string | null }>();
-    for (const link of bankLinksByAccount) {
-      if (!link.vaulttrackAccountId) continue;
-      const daysLeft = link.expiresAt ? Math.ceil((link.expiresAt - Date.now()) / DAY) : null;
-      map.set(link.vaulttrackAccountId, {
-        status: link.status,
-        daysLeft,
-        lastSyncAt: link.lastSyncAt,
-        aspspName: link.aspspName,
-      });
-    }
-    return map;
   });
 
   function persistScopeSelection() {
@@ -694,22 +657,6 @@
   // hidden on every start, so opening the app next to someone does not show it; the eye shows it until reload
   let netWorthShown = $state(false);
   const MASK = '••• •••,••';
-
-  let totalNetWorth = $derived.by(() => {
-    let sum = 0;
-    for (const acc of visibleAccounts) {
-      sum += convertCurrency(acc.balance, acc.currency, baseCurrency);
-    }
-    return roundCurrency(sum, baseCurrency);
-  });
-
-  let totalNetWorthPln = $derived.by(() => {
-    let sum = 0;
-    for (const acc of visibleAccounts) {
-      sum += convertCurrency(acc.balance, acc.currency, 'PLN');
-    }
-    return roundCurrency(sum, 'PLN');
-  });
 
   let timelineItems = $derived(
     buildLedgerTimeline(
@@ -2039,16 +1986,30 @@
           {/each}
         </select>
       </div>
-      <div class="nw-value mono {netWorthShown ? (totalNetWorth >= 0 ? 'pos' : 'neg') : 'masked'}">
-        {netWorthShown ? formatMoney(totalNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
+      <div
+        class="nw-value mono {netWorthShown ? (scopedNetWorth >= 0 ? 'pos' : 'neg') : 'masked'}"
+        role="button"
+        tabindex="0"
+        title={netWorthShown ? 'Kliknij, aby ukryć saldo' : 'Kliknij, aby pokazać saldo'}
+        onclick={() => (netWorthShown = !netWorthShown)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            netWorthShown = !netWorthShown;
+          }
+        }}
+      >
+        {netWorthShown ? formatMoney(scopedNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
       </div>
       {#if baseCurrency !== 'PLN'}
-        <div class="nw-subvalue mono">≈ {netWorthShown ? formatMoney(totalNetWorthPln, 'PLN') : `${MASK} PLN`}</div>
+        <div class="nw-subvalue mono">≈ {netWorthShown ? formatMoney(scopedNetWorthPln, 'PLN') : `${MASK} PLN`}</div>
       {/if}
       <div class="nw-meta">
+        <span>{activePresetLabel}</span>
+        <span>·</span>
         <span>{visibleAccounts.length} kont</span>
         <span>·</span>
-        <span>{transactionsList.length.toLocaleString('pl-PL')} operacji</span>
+        <span>{transactionsList.length.toLocaleString('pl-PL')} tx</span>
       </div>
     </div>
 
@@ -2206,12 +2167,6 @@
 
       <nav class="nav-tabs desktop-only">
         <button
-          class="nav-tab {activeTab === 'dashboard' ? 'active' : ''}"
-          onclick={() => setActiveTab('dashboard')}
-        >
-          Dashboard
-        </button>
-        <button
           class="nav-tab {activeTab === 'ledger' ? 'active' : ''}"
           onclick={() => setActiveTab('ledger')}
         >
@@ -2319,46 +2274,6 @@
         {#if databaseBusy}
           <p>Bazę blokuje inna otwarta karta VaultTrack. Zamknij pozostałe karty, a ta otworzy się sama.</p>
         {/if}
-      </div>
-    {:else if activeTab === 'dashboard'}
-      <div class="view-scroll">
-        <DashboardView
-          {scopedNetWorth}
-          {netWorthShown}
-          {baseCurrency}
-          presetLabel={activePresetLabel}
-          selectedCount={selectedAccountIds.length === 0 ? accountsList.length : selectedAccountIds.length}
-          totalAccountsCount={accountsList.length}
-          activeAccounts={scopedActiveAccounts}
-          hiddenAccounts={scopedHiddenAccounts}
-          showZeroAccounts={showZeroBalanceAccounts}
-          onToggleZeroAccounts={() => (showZeroBalanceAccounts = !showZeroBalanceAccounts)}
-          failingAsserts={scopedFailingAsserts}
-          expiringBanksLabel={expiringBankLinks.map((l) => l.aspspName || 'Bank')}
-          uncategorizedCount={scopedUncategorizedCount}
-          monthComparison={monthSpendingComparison}
-          recentRows={scopedRecentRows}
-          {bankStatusByAccount}
-          {convertCurrency}
-          onToggleNetWorthShown={() => (netWorthShown = !netWorthShown)}
-          onChangeBaseCurrency={(cur) => (baseCurrency = cur)}
-          onOpenPresetPicker={() => (presetDrawerOpen = true)}
-          onSelectAccount={(accId) => focusSingleAccount(accId)}
-          onEditAccount={(acc) => openEditAccountDrawer(acc)}
-          onOpenAssert={(accId) => openNewAssertDrawer(accId)}
-          onOpenTx={(tx) => openEditTransactionDrawer(tx)}
-          onGoLedger={(type) => {
-            if (type === 'uncategorized') filter.type = 'uncategorized';
-            else filter.type = 'all';
-            setActiveTab('ledger');
-          }}
-          onGoAnalytics={() => setActiveTab('analytics')}
-          onGoBanks={() => {
-            syncSubTab = 'banks';
-            setActiveTab('sync');
-          }}
-          onNewAccount={openNewAccountDrawer}
-        />
       </div>
     {:else if activeTab === 'ledger'}
       <!-- RECONCILIATION DISCREPANCY BANNER -->
@@ -2844,45 +2759,57 @@
     {/if}
   </div>
 
-  <!-- MOBILE FLOATING NEOBANK BOTTOM NAV -->
+  <!-- MOBILE BOTTOM NAV -->
   <nav class="mobile-bottom-nav mobile-only" aria-label="Nawigacja główna">
     <button
       type="button"
-      class="mnav-item {activeTab === 'dashboard' ? 'active' : ''}"
-      onclick={() => setActiveTab('dashboard')}
-    >
-      <span class="mnav-ico">⌂</span>
-      <span>Start</span>
-    </button>
-    <button
-      type="button"
-      class="mnav-item {activeTab === 'ledger' ? 'active' : ''}"
-      onclick={() => setActiveTab('ledger')}
+      class="mnav-item {activeTab === 'ledger' && !mobileSidebarOpen ? 'active' : ''}"
+      onclick={() => {
+        mobileSidebarOpen = false;
+        setActiveTab('ledger');
+      }}
     >
       <span class="mnav-ico">☰</span>
       <span>Księga</span>
     </button>
     <button
       type="button"
+      class="mnav-item {mobileSidebarOpen ? 'active' : ''}"
+      onclick={() => (mobileSidebarOpen = !mobileSidebarOpen)}
+    >
+      <span class="mnav-ico">▤</span>
+      <span>Konta</span>
+    </button>
+    <button
+      type="button"
       class="mnav-add"
       title="Nowa transakcja / Transfer / Paragon"
       aria-label="Dodaj transakcję"
-      onclick={openNewTransactionDrawer}
+      onclick={() => {
+        mobileSidebarOpen = false;
+        openNewTransactionDrawer();
+      }}
     >
       +
     </button>
     <button
       type="button"
-      class="mnav-item {activeTab === 'analytics' ? 'active' : ''}"
-      onclick={() => setActiveTab('analytics')}
+      class="mnav-item {activeTab === 'analytics' && !mobileSidebarOpen ? 'active' : ''}"
+      onclick={() => {
+        mobileSidebarOpen = false;
+        setActiveTab('analytics');
+      }}
     >
       <span class="mnav-ico">◔</span>
       <span>Analityka</span>
     </button>
     <button
       type="button"
-      class="mnav-item {activeTab === 'sync' ? 'active' : ''}"
-      onclick={() => setActiveTab('sync')}
+      class="mnav-item {activeTab === 'sync' && !mobileSidebarOpen ? 'active' : ''}"
+      onclick={() => {
+        mobileSidebarOpen = false;
+        setActiveTab('sync');
+      }}
     >
       <span class="mnav-ico">⇄</span>
       <span>Sync</span>
