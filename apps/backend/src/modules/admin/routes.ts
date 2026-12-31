@@ -1,16 +1,16 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
+import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { OAuth2Client } from 'google-auth-library';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { db } from '../../db/client';
-import { generateToken, verifyToken, extractBearerToken } from '../../utils/adminToken';
+import { generateToken, verifyToken, extractBearerToken, revokeToken } from '../../utils/adminToken';
 
 const client = new OAuth2Client();
 
 export async function adminRoutes(fastify: FastifyInstance) {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Verify Google Token and Set Cookie
+    // Verify Google Token and Issue Admin Session Token
     app.post(
         '/login',
         {
@@ -20,24 +20,32 @@ export async function adminRoutes(fastify: FastifyInstance) {
                 }),
                 response: {
                     200: z.object({ success: z.boolean(), email: z.string(), token: z.string() }),
-                    403: z.object({ error: z.string() }),
                     401: z.object({ error: z.string() }),
+                    403: z.object({ error: z.string() }),
+                    503: z.object({ error: z.string() }),
                 },
             },
         },
         async (req, reply) => {
+            const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+            const adminEmail = process.env.ADMIN_EMAIL?.trim();
+            if (!googleClientId || !adminEmail) {
+                req.log.error('Admin auth misconfigured: GOOGLE_CLIENT_ID or ADMIN_EMAIL is not set');
+                return reply.code(503).send({ error: 'Admin authentication is not configured' });
+            }
+
             const { token } = req.body as { token: string };
 
             try {
                 const ticket = await client.verifyIdToken({
                     idToken: token,
-                    audience: process.env.GOOGLE_CLIENT_ID,
+                    audience: googleClientId,
                 });
 
                 const payload = ticket.getPayload();
                 const email = payload?.email || '';
 
-                if (!email || !payload?.email_verified || email !== process.env.ADMIN_EMAIL) {
+                if (!email || !payload?.email_verified || email !== adminEmail) {
                     return reply.code(403).send({ error: 'Access denied. Only specific admin allowed.' });
                 }
 
@@ -45,8 +53,11 @@ export async function adminRoutes(fastify: FastifyInstance) {
 
                 return { success: true, email, token: sessionToken };
             } catch (error) {
-                console.error('Google Auth Error:', error);
-                return reply.code(401).send({ error: 'Invalid token: ' + (error as Error).message });
+                req.log.error(error, 'Google Auth Error');
+                const message = process.env.NODE_ENV === 'production'
+                    ? 'Invalid token'
+                    : 'Invalid token: ' + (error as Error).message;
+                return reply.code(401).send({ error: message });
             }
         }
     );
@@ -71,7 +82,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
             preHandler: async (req, reply) => {
                 const token = extractBearerToken(req);
                 if (!token || !verifyToken(token)) {
-                    reply.code(401).send({ error: 'Unauthorized' });
+                    return reply.code(401).send({ error: 'Unauthorized' });
                 }
             },
         },
@@ -104,10 +115,14 @@ export async function adminRoutes(fastify: FastifyInstance) {
         }
     );
 
-    // Logout
+    // Logout (revokes current admin session token jti)
     app.post(
         '/logout',
         async (req, reply) => {
+            const token = extractBearerToken(req);
+            if (token) {
+                revokeToken(token);
+            }
             return { success: true };
         }
     );

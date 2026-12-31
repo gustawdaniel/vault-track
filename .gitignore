@@ -77,6 +77,7 @@ private/
 .env.*
 !.env.example
 
-# SQLite WAL/shared-memory files (contain live local data)
+# SQLite local & WAL/shared-memory files (contain live local data)
+local.db
 *.db-wal
 *.db-shm

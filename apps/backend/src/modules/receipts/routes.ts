@@ -1,9 +1,8 @@
 import { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { MultipartFile } from '@fastify/multipart';
 
 import { db } from '../../db/client';
+import { extractSyncGroupId } from '../../utils/syncGroup';
 
 // Type definitions for LLM response
 interface LLMReceiptItem {
@@ -32,7 +31,58 @@ interface ReceiptAnalysisResult {
     date: string;
     splits: ReceiptSplit[];
     receipt_total?: number;
-    debug?: string;
+}
+
+export const ALLOWED_RECEIPT_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+]);
+
+const HEIF_BRANDS = new Set([
+    'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1',
+]);
+
+export function sniffImageMime(buf: Buffer): string | null {
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    if (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+    ) {
+        return 'image/png';
+    }
+    if (
+        buf.length >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+        return 'image/webp';
+    }
+    if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+        const majorBrand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+        if (HEIF_BRANDS.has(majorBrand)) {
+            return majorBrand.startsWith('hei') ? 'image/heic' : 'image/heif';
+        }
+    }
+    return null;
+}
+
+function isMatchingImageMime(declared: string, sniffed: string | null): boolean {
+    if (!sniffed) return false;
+    if (declared === sniffed) return true;
+    const isHeif = (m: string) => m === 'image/heic' || m === 'image/heif';
+    return isHeif(declared) && isHeif(sniffed);
 }
 
 // ~1 grosz per receipt (measured 2026-10: ~1450 input / ~780 output tokens at
@@ -62,43 +112,54 @@ export async function receiptsRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            console.log('--- Analyze Receipt Request Received ---');
-
-            // Check credits
-            const syncGroupId = req.headers['x-sync-group-id'] as string;
+            const syncGroupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!syncGroupId) {
-                return reply.code(401).send({ error: 'Unauthorized: Missing sync group ID' });
-            }
-
-            const userResult = await db.execute({
-                sql: 'SELECT credits FROM users WHERE id = ?',
-                args: [syncGroupId]
-            });
-
-            if (userResult.rows.length === 0) {
-                return reply.code(401).send({ error: 'User not found. Please sync first to register.' });
-            }
-
-            const credits = userResult.rows[0].credits as number;
-            if (credits <= 0) {
-                return reply.code(402).send({ error: 'Insufficient credits. Please top up.' });
+                return reply.code(401).send({ error: 'Unauthorized: Missing or invalid sync group ID' });
             }
 
             const data = await req.file();
             if (!data) {
-                console.log('No file uploaded');
                 return reply.code(400).send({ error: 'No file uploaded' });
             }
 
+            const mimeType = (data.mimetype || '').toLowerCase();
+            if (!ALLOWED_RECEIPT_MIME_TYPES.has(mimeType)) {
+                return reply.code(400).send({
+                    error: 'Unsupported file type. Allowed: JPEG, PNG, WebP, HEIC, HEIF.',
+                });
+            }
+
             const buffer = await data.toBuffer();
-            const base64Image = buffer.toString('base64');
-            const mimeType = data.mimetype;
-            // Check for API Key
+            const sniffedMime = sniffImageMime(buffer);
+            if (!isMatchingImageMime(mimeType, sniffedMime)) {
+                return reply.code(400).send({ error: 'Invalid image file content.' });
+            }
+
+            // Check for API Key before touching credits
             const apiKey = process.env.GOOGLE_API_KEY;
             if (!apiKey) {
-                console.error('Missing GOOGLE_API_KEY');
-                return reply.code(500).send({ error: 'Server configuration error: Missing Gemini API Key' });
+                req.log.error('Missing GOOGLE_API_KEY');
+                return reply.code(500).send({ error: 'Receipt analysis is currently unavailable' });
             }
+
+            // Atomically reserve 1 credit before calling Gemini (prevents TOCTOU race)
+            const reserved = await db.execute({
+                sql: 'UPDATE users SET credits = credits - 1 WHERE id = ? AND credits > 0 RETURNING credits',
+                args: [syncGroupId],
+            });
+
+            if (reserved.rows.length === 0) {
+                const userResult = await db.execute({
+                    sql: 'SELECT credits FROM users WHERE id = ?',
+                    args: [syncGroupId],
+                });
+                if (userResult.rows.length === 0) {
+                    return reply.code(401).send({ error: 'User not found. Please sync first to register.' });
+                }
+                return reply.code(402).send({ error: 'Insufficient credits. Please top up.' });
+            }
+
+            const base64Image = buffer.toString('base64');
 
             try {
                 // Construct Gemini API Payload (using fetch)
@@ -138,7 +199,7 @@ Ensure the output is valid JSON matching this structure:
                             { text: promptText },
                             {
                                 inline_data: {
-                                    mime_type: mimeType,
+                                    mime_type: sniffedMime!,
                                     data: base64Image
                                 }
                             }
@@ -158,30 +219,21 @@ Ensure the output is valid JSON matching this structure:
                     model = fallback;
                     response = await callGemini(model, apiKey, payload);
                 }
-                console.log(`Using model: ${model}`);
 
                 if (!response.ok) {
                     const errText = await response.text();
-                    console.error('Gemini API Error:', response.status, errText);
-                    throw new Error(`Gemini API Failed: ${response.statusText} - ${errText}`);
+                    req.log.error({ status: response.status, errText }, 'Gemini API error');
+                    throw new Error(`Gemini upstream error (${response.status})`);
                 }
 
                 const jsonResponse: any = await response.json();
                 req.log.info({ model, usage: jsonResponse.usageMetadata }, 'Gemini receipt usage');
-
-                // Deduct credit only after success
-                await db.execute({
-                    sql: 'UPDATE users SET credits = credits - 1 WHERE id = ?',
-                    args: [syncGroupId]
-                });
 
                 // Gemini response structure: candidates[0].content.parts[0].text
                 const textResult = jsonResponse.candidates?.[0]?.content?.parts?.[0]?.text;
                 if (!textResult) {
                     throw new Error('Empty response from Gemini');
                 }
-
-                console.log('Gemini Result (Raw):', textResult);
 
                 const llmResult = JSON.parse(textResult) as LLMReceiptResult;
 
@@ -226,14 +278,23 @@ Ensure the output is valid JSON matching this structure:
                     result.receipt_total = parseFloat(totalStr);
                 }
 
-                console.log('Processed Result:', JSON.stringify(result, null, 2));
-
-                return { ...result, debug: textResult };
+                return result;
             } catch (error) {
-                const errorMessage = error instanceof Error ? error.message : 'Failed to analyze receipt';
-                console.error('Analysis Error:', error);
-                req.log.error(error);
-                return reply.code(500).send({ error: errorMessage });
+                // Refund reserved credit on failure
+                try {
+                    await db.execute({
+                        sql: 'UPDATE users SET credits = credits + 1 WHERE id = ?',
+                        args: [syncGroupId],
+                    });
+                } catch (refundError) {
+                    req.log.error(refundError, 'Failed to refund receipt credit');
+                }
+
+                req.log.error(error, 'Receipt analysis failed');
+                const message = process.env.NODE_ENV === 'production'
+                    ? 'Failed to analyze receipt'
+                    : (error instanceof Error ? error.message : 'Failed to analyze receipt');
+                return reply.code(500).send({ error: message });
             }
         }
     );

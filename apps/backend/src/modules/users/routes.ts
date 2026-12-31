@@ -1,8 +1,39 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
+import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { db, UserSchema, User } from '../../db/client';
 import { verifyToken, extractBearerToken } from '../../utils/adminToken';
+import { SYNC_GROUP_ID_RE } from '../../utils/syncGroup';
+
+const REGISTRATION_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_NEW_REGISTRATIONS_PER_IP_PER_DAY = 5;
+const MAX_TRACKED_IPS = 50_000;
+
+// Maps client IP -> timestamps (ms) of new registrations created within the last 24 hours.
+const registrationsByIp = new Map<string, number[]>();
+
+export function resetSyncRegisterRateLimit(): void {
+    registrationsByIp.clear();
+}
+
+function allowNewRegistration(ip: string, now = Date.now()): boolean {
+    const cutoff = now - REGISTRATION_WINDOW_MS;
+    if (registrationsByIp.size >= MAX_TRACKED_IPS) {
+        for (const [key, timestamps] of registrationsByIp) {
+            const recent = timestamps.filter((t) => t > cutoff);
+            if (recent.length === 0) registrationsByIp.delete(key);
+            else registrationsByIp.set(key, recent);
+        }
+    }
+    const existing = (registrationsByIp.get(ip) ?? []).filter((t) => t > cutoff);
+    if (existing.length >= MAX_NEW_REGISTRATIONS_PER_IP_PER_DAY) {
+        registrationsByIp.set(ip, existing);
+        return false;
+    }
+    existing.push(now);
+    registrationsByIp.set(ip, existing);
+    return true;
+}
 
 export async function usersRoutes(fastify: FastifyInstance) {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
@@ -13,7 +44,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
         {
             schema: {
                 body: z.object({
-                    syncGroupId: z.string(),
+                    syncGroupId: z.string().regex(SYNC_GROUP_ID_RE, 'Invalid syncGroupId format'),
                 }),
                 response: {
                     200: z.object({
@@ -21,6 +52,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
                         user: UserSchema,
                         isNew: z.boolean(),
                     }),
+                    429: z.object({ error: z.string() }),
                 },
             },
         },
@@ -41,9 +73,16 @@ export async function usersRoutes(fastify: FastifyInstance) {
                 };
             }
 
-            // Create new user
-            await db.execute({
-                sql: 'INSERT INTO users (id, credits) VALUES (?, ?)',
+            const ip = req.ip || 'unknown';
+            if (!allowNewRegistration(ip)) {
+                return reply.code(429).send({
+                    error: 'Too many new registrations from this IP. Please try again tomorrow.',
+                });
+            }
+
+            // Create new user (OR IGNORE avoids races if two requests register the same ID simultaneously)
+            const inserted = await db.execute({
+                sql: 'INSERT OR IGNORE INTO users (id, credits) VALUES (?, ?)',
                 args: [syncGroupId, 5], // Start with 5 free credits
             });
 
@@ -55,7 +94,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
             return {
                 success: true,
                 user: newUser.rows[0] as unknown as User,
-                isNew: true,
+                isNew: Number(inserted.rowsAffected ?? 0) > 0,
             };
         }
     );
@@ -73,7 +112,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
             preHandler: async (req, reply) => {
                 const token = extractBearerToken(req);
                 if (!token || !verifyToken(token)) {
-                    reply.code(401).send({ error: 'Unauthorized' });
+                    return reply.code(401).send({ error: 'Unauthorized' });
                 }
             },
         },
@@ -107,7 +146,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
             preHandler: async (req, reply) => {
                 const token = extractBearerToken(req);
                 if (!token || !verifyToken(token)) {
-                    reply.code(401).send({ error: 'Unauthorized' });
+                    return reply.code(401).send({ error: 'Unauthorized' });
                 }
             },
         },

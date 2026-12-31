@@ -107,15 +107,22 @@ jobs:
             # echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u ${{ github.actor }} --password-stdin
             
             # Update .env without wiping unrelated keys (e.g. ADMIN_TOKEN_SECRET).
+            umask 077
             touch .env
+            chmod 600 .env
             update_env() {
               key="$1"
               val="$2"
-              if grep -q "^${key}=" .env; then
-                sed -i "s|^${key}=.*|${key}=${val}|" .env
-              else
-                echo "${key}=${val}" >> .env
-              fi
+              tmp="$(mktemp .env.XXXXXX)"
+              chmod 600 "$tmp"
+              ENV_KEY="$key" ENV_VAL="$val" awk '
+                BEGIN { k = ENVIRON["ENV_KEY"]; v = ENVIRON["ENV_VAL"]; prefix = k "="; found = 0 }
+                index($0, prefix) == 1 { print prefix v; found = 1; next }
+                { print }
+                END { if (!found) print prefix v }
+              ' .env > "$tmp"
+              mv "$tmp" .env
+              chmod 600 .env
             }
             update_env OPENAI_API_KEY "$OPENAI_API_KEY"
             update_env ADMIN_EMAIL "$ADMIN_EMAIL"

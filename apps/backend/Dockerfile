@@ -20,6 +20,7 @@ COPY --from=builder /out/package.json ./
 COPY --from=builder /out/node_modules ./node_modules
 COPY --from=builder /app/apps/backend/dist ./dist
 
+ENV NODE_ENV=production
 ENV PORT=4500
 EXPOSE 4500
 USER node

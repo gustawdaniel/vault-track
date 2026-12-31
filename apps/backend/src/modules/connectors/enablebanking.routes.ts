@@ -15,8 +15,42 @@ import {
 } from './enablebanking';
 
 import { mapBankAccounts } from './accountMapping';
+import { extractSyncGroupId } from '../../utils/syncGroup';
 
 const DEFAULT_REDIRECT_URL = 'https://api.vaulttrack.org/api/connectors/enablebanking/callback';
+const ASPSPS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const ASPSPS_RATE_WINDOW_MS = 10 * 60 * 1000;
+const ASPSPS_MAX_REQUESTS_PER_WINDOW = 30;
+const CALLBACK_STATE_TTL_MS = 30 * 60 * 1000;
+
+const aspspsCache = new Map<string, { data: unknown[]; expiresAt: number }>();
+const aspspsRateByIp = new Map<string, number[]>();
+const inFlightCallbacks = new Set<string>();
+
+export function resetEnableBankingCaches(): void {
+    aspspsCache.clear();
+    aspspsRateByIp.clear();
+    inFlightCallbacks.clear();
+}
+
+function allowAspspsRequest(ip: string, now = Date.now()): boolean {
+    const cutoff = now - ASPSPS_RATE_WINDOW_MS;
+    if (aspspsRateByIp.size >= 10_000) {
+        for (const [k, list] of aspspsRateByIp) {
+            const recent = list.filter((t) => t > cutoff);
+            if (recent.length === 0) aspspsRateByIp.delete(k);
+            else aspspsRateByIp.set(k, recent);
+        }
+    }
+    const recent = (aspspsRateByIp.get(ip) ?? []).filter((t) => t > cutoff);
+    if (recent.length >= ASPSPS_MAX_REQUESTS_PER_WINDOW) {
+        aspspsRateByIp.set(ip, recent);
+        return false;
+    }
+    recent.push(now);
+    aspspsRateByIp.set(ip, recent);
+    return true;
+}
 
 function normalizeIban(value: unknown): string {
     return String(value || '').replace(/\s+/g, '').toUpperCase();
@@ -183,20 +217,42 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
         '/aspsps',
         {
             schema: {
-                querystring: z.object({ country: z.string().default('PL') }),
+                querystring: z.object({
+                    country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'Invalid country code').default('PL'),
+                }),
                 response: {
                     200: z.object({ aspsps: z.array(z.any()) }),
+                    400: z.object({ error: z.string() }),
+                    429: z.object({ error: z.string() }),
                     503: z.object({ error: z.string() }),
                 },
             },
         },
         async (req, reply) => {
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
+            if (!groupId) {
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
+            }
+
+            if (!allowAspspsRequest(req.ip || 'unknown')) {
+                return reply.code(429).send({ error: 'Too many requests. Please try again later.' });
+            }
+
             const config = getEnableBankingConfig();
             if (!config) {
                 return reply.code(503).send({ error: 'Enable Banking is not configured' });
             }
+
             const { country } = req.query as { country: string };
-            return { aspsps: await listAspsps(config, country) };
+            const now = Date.now();
+            const cached = aspspsCache.get(country);
+            if (cached && cached.expiresAt > now) {
+                return { aspsps: cached.data };
+            }
+
+            const aspsps = await listAspsps(config, country);
+            aspspsCache.set(country, { data: aspsps, expiresAt: now + ASPSPS_CACHE_TTL_MS });
+            return { aspsps };
         },
     );
 
@@ -222,9 +278,9 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             const config = getEnableBankingConfig();
@@ -233,7 +289,11 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             }
 
             const body = req.body as any;
-            const redirectUrl = body.redirectUrl || config.redirectUrl || DEFAULT_REDIRECT_URL;
+            const configuredRedirectUrl = config.redirectUrl || DEFAULT_REDIRECT_URL;
+            if (body.redirectUrl && body.redirectUrl !== configuredRedirectUrl) {
+                return reply.code(400).send({ error: 'Invalid redirectUrl' });
+            }
+            const redirectUrl = configuredRedirectUrl;
             if (!redirectUrl.startsWith('https://')) {
                 return reply.code(400).send({ error: 'redirectUrl must use HTTPS' });
             }
@@ -319,9 +379,22 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             }
 
             const link = await getLinkByState(state);
-            if (!link) {
+            const createdAt = link ? Number(link.created_at) : 0;
+            const isFreshPending =
+                !!link &&
+                link.status === 'pending' &&
+                Number.isFinite(createdAt) &&
+                Date.now() - createdAt <= CALLBACK_STATE_TTL_MS;
+
+            if (!isFreshPending) {
                 return reply.code(400).send({ error: 'Unknown or expired state' });
             }
+
+            const linkId = String(link.id);
+            if (inFlightCallbacks.has(linkId)) {
+                return reply.code(400).send({ error: 'Authorization state already being processed' });
+            }
+            inFlightCallbacks.add(linkId);
 
             try {
                 const session = await createSession(config, code);
@@ -329,12 +402,16 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
                 if (accounts.length === 0) accounts = await getSessionAccounts(config, session.session_id);
                 const expiresAt = session.access?.valid_until ? new Date(session.access.valid_until).getTime() : null;
 
-                await db.execute({
+                const updated = await db.execute({
                     sql: `UPDATE connector_links
                           SET session_id = ?, provider_accounts_json = ?, status = 'authorized', expires_at = ?, error = NULL
-                          WHERE id = ?`,
-                    args: [session.session_id, JSON.stringify(accounts), expiresAt, String(link.id)],
+                          WHERE id = ? AND status = 'pending'`,
+                    args: [session.session_id, JSON.stringify(accounts), expiresAt, linkId],
                 });
+                if (Number(updated.rowsAffected ?? 0) === 0) {
+                    return reply.code(400).send({ error: 'Unknown or expired state' });
+                }
+
                 const mapped = { ...link, session_id: session.session_id, expires_at: expiresAt };
                 const mapping = await applySessionMapping(mapped, accounts);
                 const providerAccount = accounts.find((a) => a.uid === mapped.provider_account_id) ?? null;
@@ -345,7 +422,7 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
 
                 return {
                     success: true,
-                    linkId: String(link.id),
+                    linkId,
                     sessionId: session.session_id,
                     providerAccountId: providerAccount?.uid || null,
                     mapping,
@@ -353,10 +430,12 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
                 };
             } catch (error: any) {
                 await db.execute({
-                    sql: `UPDATE connector_links SET status = 'error', error = ? WHERE id = ?`,
-                    args: [error?.message || String(error), String(link.id)],
+                    sql: `UPDATE connector_links SET status = 'error', error = ? WHERE id = ? AND status = 'pending'`,
+                    args: [error?.message || String(error), linkId],
                 });
                 return reply.code(500).send({ error: error?.message || String(error) });
+            } finally {
+                inFlightCallbacks.delete(linkId);
             }
         },
     );
@@ -377,9 +456,9 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             const config = getEnableBankingConfig();
@@ -404,9 +483,9 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
             const { linkId, providerAccountUid, vaulttrackAccountId } = req.body as any;
             const link = await getLink(groupId, linkId);
@@ -429,9 +508,9 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
         '/unmap',
         { schema: { body: z.object({ linkId: z.string().min(1) }) } },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
             const { linkId } = req.body as any;
             const updated = await db.execute({
@@ -454,9 +533,9 @@ export async function enableBankingRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             const rows = (await db.execute({

@@ -28,6 +28,7 @@ process.stdin.setEncoding('utf8').on('data', (d) => { input += d; }).on('end', (
   try {
     const { sql, tables, maxRows } = JSON.parse(input);
     const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA max_page_count = 16384');
     db.exec('BEGIN');
     for (const [name, { columns, rows }] of Object.entries(tables)) {
       const list = columns.map((x) => '"' + x + '"');
@@ -38,7 +39,14 @@ process.stdin.setEncoding('utf8').on('data', (d) => { input += d; }).on('end', (
     db.exec('COMMIT');
     db.exec('CREATE INDEX tx_account ON transactions(account_id, ledger_day)');
     const allowed = new Set([c.SQLITE_SELECT, c.SQLITE_READ, c.SQLITE_FUNCTION, c.SQLITE_RECURSIVE]);
-    db.setAuthorizer((action) => (allowed.has(action) ? c.SQLITE_OK : c.SQLITE_DENY));
+    const deniedFunctions = new Set(['zeroblob', 'randomblob']);
+    db.setAuthorizer((action, _arg1, arg2) => {
+      if (!allowed.has(action)) return c.SQLITE_DENY;
+      if (action === c.SQLITE_FUNCTION && deniedFunctions.has(String(arg2 || '').toLowerCase())) {
+        return c.SQLITE_DENY;
+      }
+      return c.SQLITE_OK;
+    });
     const rows = [];
     let truncated = false;
     for (const row of db.prepare(sql).iterate()) {

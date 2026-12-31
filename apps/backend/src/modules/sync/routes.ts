@@ -10,13 +10,27 @@ import {
     importBackupToGroup,
 } from './materializer';
 import { notifySyncClients, syncEventEmitter } from './notify';
+import { extractSyncGroupId } from '../../utils/syncGroup';
 
 // Encrypted events of the first version are not readable. Leave them out in SQL, before LIMIT: a page is short only
 // at the end of the log, and clients stop at a short page.
 const READABLE = `substr(ltrim(payload), 1, 1) = '{'`;
 
+export const MAX_WAITERS_PER_GROUP = 10;
+export const MAX_WAITERS_GLOBAL = 200;
+
+function formatDbError(error: unknown): string {
+    if (process.env.NODE_ENV === 'production') {
+        return 'Internal database error';
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    return `Database error: ${detail}`;
+}
+
 export async function syncRoutes(fastify: FastifyInstance) {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
+    const waitersByGroup = new Map<string, number>();
+    let totalWaiters = 0;
 
     try {
         await initDB();
@@ -78,14 +92,15 @@ export async function syncRoutes(fastify: FastifyInstance) {
                         })),
                     }),
                     400: z.object({ error: z.string() }),
+                    429: z.object({ error: z.string() }),
                     500: z.object({ error: z.string() }),
                 },
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             const { cursor, since, wait } = req.query as {
@@ -99,10 +114,18 @@ export async function syncRoutes(fastify: FastifyInstance) {
                 try {
                     return { events: await getEvents(groupId, cursor, since) };
                 } catch (e: any) {
-                    console.error('Sync pull error:', e);
-                    return reply.code(500).send({ error: 'Database error: ' + e.message });
+                    req.log.error(e, 'Sync pull error');
+                    return reply.code(500).send({ error: formatDbError(e) });
                 }
             }
+
+            const groupWaiters = waitersByGroup.get(groupId) ?? 0;
+            if (totalWaiters >= MAX_WAITERS_GLOBAL || groupWaiters >= MAX_WAITERS_PER_GROUP) {
+                return reply.code(429).send({ error: 'Too many concurrent sync listeners' });
+            }
+
+            totalWaiters++;
+            waitersByGroup.set(groupId, groupWaiters + 1);
 
             // Long poll. Subscribe before querying so a push landing between the query and the
             // subscription still wakes us, and only ever detach our own listener - other clients
@@ -123,12 +146,16 @@ export async function syncRoutes(fastify: FastifyInstance) {
                 }
                 return { events };
             } catch (e: any) {
-                console.error('Sync pull error:', e);
-                return reply.code(500).send({ error: 'Database error: ' + e.message });
+                req.log.error(e, 'Sync pull error');
+                return reply.code(500).send({ error: formatDbError(e) });
             } finally {
                 clearTimeout(timeoutId);
                 syncEventEmitter.off(eventName, wake);
                 reply.raw.off('close', wake);
+                totalWaiters--;
+                const nextCount = (waitersByGroup.get(groupId) ?? 1) - 1;
+                if (nextCount <= 0) waitersByGroup.delete(groupId);
+                else waitersByGroup.set(groupId, nextCount);
             }
         },
     );
@@ -151,30 +178,36 @@ export async function syncRoutes(fastify: FastifyInstance) {
                         })),
                     }),
                     400: z.object({ error: z.string() }),
+                    500: z.object({ error: z.string() }),
                 },
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
-            if (!groupId) return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
-            const result = await db.execute({
-                sql: `SELECT event_id, device_id, timestamp, payload FROM events
-                      WHERE group_id = ? AND json_valid(payload) AND json_extract(payload, '$.payload.id') = ?
-                      ORDER BY timestamp ASC, counter ASC`,
-                args: [groupId, req.query.id],
-            });
-            return {
-                events: result.rows.map((row: any) => {
-                    const event = JSON.parse(String(row.payload));
-                    return {
-                        eventId: String(row.event_id),
-                        deviceId: String(row.device_id),
-                        timestamp: Number(row.timestamp),
-                        type: String(event.type ?? ''),
-                        payload: event.payload ?? null,
-                    };
-                }),
-            };
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
+            if (!groupId) return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
+            try {
+                const result = await db.execute({
+                    sql: `SELECT event_id, device_id, timestamp, payload FROM events
+                          WHERE group_id = ? AND json_valid(payload) AND json_extract(payload, '$.payload.id') = ?
+                          ORDER BY timestamp ASC, counter ASC`,
+                    args: [groupId, req.query.id],
+                });
+                return {
+                    events: result.rows.map((row: any) => {
+                        const event = JSON.parse(String(row.payload));
+                        return {
+                            eventId: String(row.event_id),
+                            deviceId: String(row.device_id),
+                            timestamp: Number(row.timestamp),
+                            type: String(event.type ?? ''),
+                            payload: event.payload ?? null,
+                        };
+                    }),
+                };
+            } catch (e: any) {
+                req.log.error(e, 'Sync history error');
+                return reply.code(500).send({ error: formatDbError(e) });
+            }
         },
     );
 
@@ -201,9 +234,9 @@ export async function syncRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             const { events } = req.body as { events: any[] };
@@ -221,8 +254,8 @@ export async function syncRoutes(fastify: FastifyInstance) {
                 notifySyncClients(groupId);
                 return { success: true, count: freshEvents.length };
             } catch (e: any) {
-                console.error('Sync push error:', e);
-                return reply.code(500).send({ error: 'Database error: ' + e.message });
+                req.log.error(e, 'Sync push error');
+                return reply.code(500).send({ error: formatDbError(e) });
             }
         },
     );
@@ -249,16 +282,16 @@ export async function syncRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             try {
                 return await getMaterializedSnapshot(db, groupId);
             } catch (e: any) {
-                console.error('Snapshot fetch error:', e);
-                return reply.code(500).send({ error: 'Database error: ' + e.message });
+                req.log.error(e, 'Snapshot fetch error');
+                return reply.code(500).send({ error: formatDbError(e) });
             }
         },
     );
@@ -284,17 +317,17 @@ export async function syncRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             try {
                 const result = await importBackupToGroup(db, groupId, req.body as any);
                 return { success: true, eventsCount: result.eventsCount };
             } catch (e: any) {
-                console.error('Import backup error:', e);
-                return reply.code(500).send({ error: 'Database error: ' + e.message });
+                req.log.error(e, 'Import backup error');
+                return reply.code(500).send({ error: formatDbError(e) });
             }
         },
     );
@@ -312,9 +345,9 @@ export async function syncRoutes(fastify: FastifyInstance) {
             },
         },
         async (req, reply) => {
-            const groupId = req.headers['x-sync-group-id'] as string;
+            const groupId = extractSyncGroupId(req.headers['x-sync-group-id']);
             if (!groupId) {
-                return reply.code(400).send({ error: 'Missing X-Sync-Group-ID header' });
+                return reply.code(400).send({ error: 'Missing or invalid X-Sync-Group-ID header' });
             }
 
             try {
@@ -326,8 +359,8 @@ export async function syncRoutes(fastify: FastifyInstance) {
                 console.log(`[Sync] Deleted ${deleted} events for group ${groupId.substring(0, 16)}...`);
                 return { success: true, deleted };
             } catch (e: any) {
-                console.error('Sync delete error:', e);
-                return reply.code(500).send({ error: 'Database error: ' + e.message });
+                req.log.error(e, 'Sync delete error');
+                return reply.code(500).send({ error: formatDbError(e) });
             }
         },
     );

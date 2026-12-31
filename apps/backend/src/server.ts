@@ -13,8 +13,11 @@ import { connectorRoutes } from './modules/connectors/routes';
 import { enableBankingRoutes, startBankSyncSchedule } from './modules/connectors/enablebanking.routes';
 import { agentKeyRoutes, mcpRoutes } from './modules/agents/routes';
 import { initDB } from './db/client';
+import { isAllowedCorsOrigin } from './utils/cors';
 
 const server: FastifyInstance = Fastify({
+    // Trust only the single immediate reverse proxy hop (Caddy on host) so req.ip reflects the real client IP without being spoofable.
+    trustProxy: (_address, hop) => hop < 1,
     logger: {
         level: 'warn',
         transport: {
@@ -39,7 +42,9 @@ const start = async () => {
 
         // Plugins
         await server.register(cors, {
-            origin: true, // Reflects the origin to allow any frontend (even custom ngrok) while preserving credentials support
+            origin: (origin, cb) => {
+                cb(null, isAllowedCorsOrigin(origin));
+            },
             credentials: true,
             methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
             allowedHeaders: [
@@ -63,21 +68,25 @@ const start = async () => {
             },
         });
 
-        await server.register(swagger, {
-            openapi: {
-                info: {
-                    title: 'VaultTrack API',
-                    description: 'Backend API for VaultTrack/Open Cash Manager',
-                    version: '0.1.0',
-                },
-                servers: [],
-            },
-            transform: jsonSchemaTransform,
-        });
+        const isProduction = process.env.NODE_ENV === 'production';
 
-        await server.register(swaggerUi, {
-            routePrefix: '/documentation',
-        });
+        if (!isProduction) {
+            await server.register(swagger, {
+                openapi: {
+                    info: {
+                        title: 'VaultTrack API',
+                        description: 'Backend API for VaultTrack/Open Cash Manager',
+                        version: '0.1.0',
+                    },
+                    servers: [],
+                },
+                transform: jsonSchemaTransform,
+            });
+
+            await server.register(swaggerUi, {
+                routePrefix: '/documentation',
+            });
+        }
 
         // Health Check
         server.get('/health', async () => {
@@ -103,7 +112,9 @@ const start = async () => {
         await server.listen({ port, host: '0.0.0.0' });
         console.log(`Server listening on http://localhost:${port}`);
         if (process.env.NODE_ENV !== 'test') startBankSyncSchedule();
-        console.log(`Documentation available at http://localhost:${port}/documentation`);
+        if (!isProduction) {
+            console.log(`Documentation available at http://localhost:${port}/documentation`);
+        }
     } catch (err) {
         server.log.error(err);
         process.exit(1);

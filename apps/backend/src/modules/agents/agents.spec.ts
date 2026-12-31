@@ -7,6 +7,9 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vaulttrack-agents-'));
 const file = path.join(dir, 'test.db');
+const ME = '1'.repeat(64);
+const VICTIM = '2'.repeat(64);
+const LIMITS = '3'.repeat(64);
 
 describe('MCP for agents', () => {
     let app: FastifyInstance;
@@ -65,7 +68,7 @@ describe('MCP for agents', () => {
         await app.register(agentKeyRoutes, { prefix: '/api/agents/keys' });
         await app.register(mcpRoutes);
         origin = await app.listen({ port: 0, host: '127.0.0.1' });
-        await push('me', [
+        await push(ME, [
             ['ACCOUNT_CREATED', { id: 'A', name: 'Bank', currency: 'PLN', order: 0 }],
             ['ACCOUNT_CREATED', { id: 'B', name: 'Euro', currency: 'EUR', order: 1 }],
             ['CATEGORY_CREATED', { id: 'c1', category: 'Food', color: '#111' }],
@@ -74,13 +77,13 @@ describe('MCP for agents', () => {
             ['TRANSACTION_ADDED', { id: 't2', accountId: 'A', account: 'Bank', amount: -30, date: '2026-12-02', payee: 'Shop', category: 'Food:Lunch/Trip' }],
             ['ASSERT_CREATED', { id: 'a1', accountId: 'A', date: '2026-12-02', value: 60 }],
         ]);
-        await push('victim', [
+        await push(VICTIM, [
             ['ACCOUNT_CREATED', { id: 'V', name: 'Secret account', currency: 'PLN' }],
             ['TRANSACTION_ADDED', { id: 'v1', accountId: 'V', account: 'Secret account', amount: 999, date: '2026-12-01', payee: 'Secret payee' }],
         ]);
-        mine = await makeKey('me', 'full');
-        readOnly = await makeKey('me', 'read');
-        theirs = await makeKey('victim', 'full');
+        mine = await makeKey(ME, 'full');
+        readOnly = await makeKey(ME, 'read');
+        theirs = await makeKey(VICTIM, 'full');
     });
 
     afterAll(async () => {
@@ -90,24 +93,24 @@ describe('MCP for agents', () => {
     });
 
     it('refuses a missing, wrong or revoked key, and the sync key itself', async () => {
-        for (const key of ['', 'vt_wrong', 'me']) expect((await rpc(key, 'tools/list', {})).statusCode).toBe(401);
-        const temporary = await makeKey('me', 'full');
-        const headers = { 'x-sync-group-id': 'me' };
+        for (const key of ['', 'vt_wrong', ME]) expect((await rpc(key, 'tools/list', {})).statusCode).toBe(401);
+        const temporary = await makeKey(ME, 'full');
+        const headers = { 'x-sync-group-id': ME };
         const { keys } = (await app.inject({ url: '/api/agents/keys', headers })).json();
         const { id } = keys.find((k: any) => temporary.startsWith(k.prefix));
         expect(JSON.stringify(keys)).not.toContain(temporary);
-        expect((await app.inject({ method: 'DELETE', url: `/api/agents/keys/${id}`, headers: { 'x-sync-group-id': 'victim' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'DELETE', url: `/api/agents/keys/${id}`, headers: { 'x-sync-group-id': VICTIM } })).statusCode).toBe(404);
         expect((await rpc(temporary, 'tools/list', {})).statusCode).toBe(200);
         expect((await app.inject({ method: 'DELETE', url: `/api/agents/keys/${id}`, headers })).statusCode).toBe(200);
         expect((await rpc(temporary, 'tools/list', {})).statusCode).toBe(401);
     });
 
     it('a key expires, and one that calls too often waits', async () => {
-        const headers = { 'x-sync-group-id': 'limits' };
+        const headers = { 'x-sync-group-id': LIMITS };
         const { id, key } = (await app.inject({ method: 'POST', url: '/api/agents/keys', headers, payload: { name: 'x', scope: 'read', days: 90 } })).json();
         const { keys } = (await app.inject({ url: '/api/agents/keys', headers })).json();
         expect(Math.round((keys[0].expiresAt - Date.now()) / 86_400_000)).toBe(90);
-        const unlimited = (await app.inject({ url: '/api/agents/keys', headers: { 'x-sync-group-id': 'me' } })).json().keys;
+        const unlimited = (await app.inject({ url: '/api/agents/keys', headers: { 'x-sync-group-id': ME } })).json().keys;
         expect(unlimited.every((k: any) => k.expiresAt === null)).toBe(true); // unless asked
         const { CALLS_PER_MINUTE } = await import('./routes');
         const codes: number[] = [];
@@ -149,15 +152,17 @@ describe('MCP for agents', () => {
             `CREATE TABLE x (y)`,
             `PRAGMA database_list`,
             `SELECT * FROM pragma_database_list`,
+            `SELECT zeroblob(1000000)`,
+            `SELECT RANDOMBLOB(1000000)`,
         ]) await expect(sql(mine, query), query).rejects.toThrow();
         expect(fs.existsSync(path.join(dir, 'copy.db'))).toBe(false);
         // a second statement is not run
         await sql(mine, 'SELECT 1; DELETE FROM transactions').catch(() => undefined);
         expect(await sql(mine, 'SELECT count(*) AS n FROM transactions')).toEqual([{ n: 2 }]);
         const endless = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n';
-        await expect(sandbox(db, 'me', endless, 500)).rejects.toThrow(/longer than/);
+        await expect(sandbox(db, ME, endless, 500)).rejects.toThrow(/longer than/);
         // a flood of queries is refused, and what was accepted still answers
-        const flood = await Promise.allSettled(Array.from({ length: 14 }, () => sandbox(db, 'me', 'SELECT 1 AS x')));
+        const flood = await Promise.allSettled(Array.from({ length: 14 }, () => sandbox(db, ME, 'SELECT 1 AS x')));
         expect(flood.filter((r) => r.status === 'fulfilled')).toHaveLength(10);
     });
 
@@ -182,15 +187,15 @@ describe('MCP for agents', () => {
         expect((await call(mine, 'reconcile')).failing).toMatchObject([{ id: 'a1', expected: 60, actual: 70, diff: 10 }]);
         const { batch_id, ids } = await call(mine, 'add_transactions', { transactions: [{ account_id: 'A', amount: -10, date: '2026-12-02', category: 'Food' }] });
         expect((await call(mine, 'reconcile')).failing).toEqual([]);
-        expect((await replay('me')).get(ids[0])).toMatchObject({ amount: -10, account: 'Bank' });
+        expect((await replay(ME)).get(ids[0])).toMatchObject({ amount: -10, account: 'Bank' });
 
         await call(mine, 'update_transactions', { transactions: [{ id: ids[0], memo: 'later' }] });
         expect(await call(mine, 'undo', { batch_id })).toMatchObject({ restored: 0, changed_since: ids });
         const undone = await call(mine, 'undo', { batch_id, force: true });
         expect(undone.restored).toBe(1);
-        expect((await replay('me')).has(ids[0])).toBe(false);
+        expect((await replay(ME)).has(ids[0])).toBe(false);
         await call(mine, 'undo', { batch_id: undone.batch_id });
-        expect((await replay('me')).get(ids[0])).toMatchObject({ memo: 'later' });
+        expect((await replay(ME)).get(ids[0])).toMatchObject({ memo: 'later' });
         await call(mine, 'delete_transactions', { ids });
     });
 
@@ -221,7 +226,7 @@ describe('MCP for agents', () => {
     });
 
     it('SQL and the event log end up the same', async () => {
-        const log = await replay('me');
+        const log = await replay(ME);
         const rows = await sql(mine, `SELECT id, data_json FROM transactions UNION ALL SELECT id, data_json FROM accounts UNION ALL SELECT id, data_json FROM categories UNION ALL SELECT id, data_json FROM asserts`);
         expect(rows.map((r: any) => r.id).sort()).toEqual([...log.keys()].sort());
         for (const row of rows) expect(JSON.parse(row.data_json)).toMatchObject(JSON.parse(JSON.stringify(log.get(row.id))));

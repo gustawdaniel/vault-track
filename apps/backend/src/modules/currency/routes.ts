@@ -1,4 +1,4 @@
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import cron from 'node-cron';
 import { currencyService } from './service';
@@ -9,11 +9,19 @@ import {
     syncDailyBenchmarks,
     syncMonthlyBenchmarks,
 } from './benchmarks';
+import { extractBearerToken, verifyToken } from '../../utils/adminToken';
 
 const CurrencyQuerySchema = z.object({
     base: z.string().default('USD'), // Default to USD as we store relative to USD
     date: z.string().optional(),
 });
+
+async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
+    const token = extractBearerToken(req);
+    if (!token || !verifyToken(token)) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+    }
+}
 
 export async function currencyRoutes(server: FastifyInstance) {
     // Seed baseline 2013-2026 benchmarks on startup (idempotent, instant, offline-safe).
@@ -33,13 +41,13 @@ export async function currencyRoutes(server: FastifyInstance) {
         await backfillMonthlyFxRates();
     });
 
-    server.post('/rates/sync', async () => {
+    server.post('/rates/sync', { preHandler: requireAdmin }, async () => {
         await currencyService.fetchAndStoreRates();
         await syncDailyBenchmarks();
         return { success: true };
     });
 
-    server.post('/benchmarks/sync', async () => {
+    server.post('/benchmarks/sync', { preHandler: requireAdmin }, async () => {
         const seeded = await seedHistoricalBenchmarks();
         const fx = await backfillMonthlyFxRates();
         const daily = await syncDailyBenchmarks();
