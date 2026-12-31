@@ -415,7 +415,7 @@
     return roundCurrency(sum, baseCurrency);
   });
 
-  let scopedEnrichedTransactions = $derived(
+  let scopedTimelineItems = $derived(
     buildLedgerTimeline(
       transactionsList,
       [],
@@ -433,7 +433,17 @@
       },
       reconciliation.runningBalanceByTxId,
       reconciliation.assertStatusById,
-    ).flatMap((item) => (item.kind === 'transaction' ? [item.tx] : [])),
+    ),
+  );
+
+  let scopedEnrichedTransactions = $derived(
+    scopedTimelineItems.flatMap((item) => (item.kind === 'transaction' ? [item.tx] : [])),
+  );
+
+  let scopedRecentRows = $derived(
+    groupSplitRows(scopedTimelineItems, splitGroupSizes)
+      .filter((r): r is Extract<typeof r, { kind: 'transaction' | 'split' }> => r.kind === 'transaction' || r.kind === 'split')
+      .slice(0, 7),
   );
 
   let monthSpendingComparison = $derived(
@@ -2280,6 +2290,7 @@
       <div class="view-scroll">
         <DashboardView
           {scopedNetWorth}
+          {netWorthShown}
           {baseCurrency}
           presetLabel={activePresetLabel}
           selectedCount={selectedAccountIds.length === 0 ? accountsList.length : selectedAccountIds.length}
@@ -2290,9 +2301,10 @@
           expiringBanksLabel={expiringBankLinks.map((l) => l.aspspName || 'Bank')}
           uncategorizedCount={scopedUncategorizedCount}
           monthComparison={monthSpendingComparison}
-          recentTransactions={scopedEnrichedTransactions.slice(0, 7)}
+          recentRows={scopedRecentRows}
           {bankStatusByAccount}
           {convertCurrency}
+          onToggleNetWorthShown={() => (netWorthShown = !netWorthShown)}
           onChangeBaseCurrency={(cur) => (baseCurrency = cur)}
           onOpenPresetPicker={() => (presetDrawerOpen = true)}
           onSelectAccount={(accId) => focusSingleAccount(accId)}

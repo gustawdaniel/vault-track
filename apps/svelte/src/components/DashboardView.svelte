@@ -1,7 +1,8 @@
 <script lang="ts">
   import { formatMoney, type ComputedAccountWithMeta } from '../lib/engine';
   import type { MonthSpendingComparison } from '../lib/analytics';
-  import type { Currency, EnrichedTransaction, FailingAssert } from '../lib/types';
+  import type { SplitLedgerRow } from '../lib/split';
+  import type { Currency, EnrichedTransaction, FailingAssert, TimelineItem } from '../lib/types';
 
   interface BankStatusInfo {
     status: string;
@@ -10,8 +11,11 @@
     aspspName: string | null;
   }
 
+  type RecentRow = Extract<TimelineItem, { kind: 'transaction' }> | SplitLedgerRow;
+
   interface Props {
     scopedNetWorth: number;
+    netWorthShown: boolean;
     baseCurrency: Currency;
     presetLabel: string;
     selectedCount: number;
@@ -22,9 +26,10 @@
     expiringBanksLabel: string[];
     uncategorizedCount: number;
     monthComparison: MonthSpendingComparison;
-    recentTransactions: EnrichedTransaction[];
+    recentRows: RecentRow[];
     bankStatusByAccount: Map<string, BankStatusInfo>;
     convertCurrency: (amount: number, from: Currency, to: Currency) => number;
+    onToggleNetWorthShown: () => void;
     onChangeBaseCurrency: (cur: Currency) => void;
     onOpenPresetPicker: () => void;
     onSelectAccount: (accId: string) => void;
@@ -39,6 +44,7 @@
 
   let {
     scopedNetWorth,
+    netWorthShown,
     baseCurrency,
     presetLabel,
     selectedCount,
@@ -49,9 +55,10 @@
     expiringBanksLabel,
     uncategorizedCount,
     monthComparison,
-    recentTransactions,
+    recentRows,
     bankStatusByAccount,
     convertCurrency,
+    onToggleNetWorthShown,
     onChangeBaseCurrency,
     onOpenPresetPicker,
     onSelectAccount,
@@ -64,7 +71,16 @@
     onNewAccount,
   }: Props = $props();
 
+  const MASK = '••• •••,••';
+  let showZeroAccounts = $state(false);
   let showHidden = $state(false);
+
+  let nonZeroAccounts = $derived(
+    activeAccounts.filter((a) => Math.abs(a.balance) >= 0.005 || a.failedAssertsCount > 0),
+  );
+  let zeroBalanceAccounts = $derived(
+    activeAccounts.filter((a) => Math.abs(a.balance) < 0.005 && a.failedAssertsCount === 0),
+  );
 
   const AVATAR_COLORS = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#ea580c'];
   function avatarColor(name: string): string {
@@ -99,12 +115,43 @@
   <section class="hero-card">
     <div class="hero-top">
       <div class="hero-left">
-        <button type="button" class="hero-scope-pill" onclick={onOpenPresetPicker}>
-          <span>{presetLabel}</span>
-          <span class="mono scope-count">{selectedCount}/{totalAccountsCount}</span>
-          <span>▾</span>
-        </button>
-        <div class="hero-value mono">{formatMoney(scopedNetWorth, baseCurrency)}</div>
+        <div class="hero-pill-row">
+          <button type="button" class="hero-scope-pill" onclick={onOpenPresetPicker}>
+            <span>{presetLabel}</span>
+            <span class="mono scope-count">{selectedCount}/{totalAccountsCount}</span>
+            <span>▾</span>
+          </button>
+          <button
+            type="button"
+            class="hero-eye-btn"
+            title={netWorthShown ? 'Ukryj wartość netto' : 'Pokaż wartość netto'}
+            aria-label={netWorthShown ? 'Ukryj wartość netto' : 'Pokaż wartość netto'}
+            aria-pressed={netWorthShown}
+            onclick={onToggleNetWorthShown}
+          >
+            {#if netWorthShown}
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            {/if}
+          </button>
+        </div>
+        <div
+          class="hero-value mono"
+          class:masked={!netWorthShown}
+          role="button"
+          tabindex="0"
+          title={netWorthShown ? 'Kliknij, aby ukryć saldo' : 'Kliknij, aby pokazać saldo'}
+          onclick={onToggleNetWorthShown}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onToggleNetWorthShown();
+            }
+          }}
+        >
+          {netWorthShown ? formatMoney(scopedNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
+        </div>
       </div>
       <div class="cur-toggle" role="group" aria-label="Waluta bazowa">
         {#each ['PLN', 'EUR', 'USD'] as cur}
@@ -163,7 +210,7 @@
     <section class="neo-card">
       <div class="card-head">
         <div>
-          <h2>Konta ({activeAccounts.length})</h2>
+          <h2>Konta ({nonZeroAccounts.length})</h2>
           <p class="card-sub">Tapnij konto, aby otworzyć jego księgę</p>
         </div>
         <div class="head-actions">
@@ -173,7 +220,7 @@
       </div>
 
       <div class="acc-cards">
-        {#each activeAccounts as acc (acc.id)}
+        {#each nonZeroAccounts as acc (acc.id)}
           {@const bank = bankStatusByAccount.get(acc.id)}
           {@const col = avatarColor(acc.name)}
           <div
@@ -238,6 +285,66 @@
           </div>
         {/each}
       </div>
+
+      {#if zeroBalanceAccounts.length > 0}
+        <button
+          type="button"
+          class="hidden-toggle"
+          onclick={() => (showZeroAccounts = !showZeroAccounts)}
+        >
+          {showZeroAccounts ? '▾' : '▸'} Konta z saldem 0 ({zeroBalanceAccounts.length})
+        </button>
+        {#if showZeroAccounts}
+          <div class="acc-cards hidden-list">
+            {#each zeroBalanceAccounts as acc (acc.id)}
+              {@const bank = bankStatusByAccount.get(acc.id)}
+              {@const col = avatarColor(acc.name)}
+              <div
+                class="acc-card muted-card"
+                role="button"
+                tabindex="0"
+                onclick={() => onSelectAccount(acc.id)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectAccount(acc.id);
+                  }
+                }}
+              >
+                <div class="acc-left">
+                  <div class="acc-avatar" style="background:{col}1a; color:{col};">
+                    {avatarInitial(acc)}
+                  </div>
+                  <div class="acc-info">
+                    <div class="acc-name">{acc.name}</div>
+                    <div class="acc-sub">
+                      <span class="status-dot {bank && bank.status === 'authorized' ? 'ok' : 'off'}"></span>
+                      <span>{bank ? `${bank.aspspName || 'Bank'} · ${relativeSync(bank.lastSyncAt)}` : acc.type}</span>
+                      {#if acc.lastAssertDate}
+                        <span class="mono">· ✓ {acc.lastAssertDate.slice(5)}</span>
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+                <div class="acc-right">
+                  <div class="acc-bal mono">{formatMoney(acc.balance, acc.currency)}</div>
+                </div>
+                <button
+                  type="button"
+                  class="acc-edit-btn"
+                  title="Edytuj konto"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onEditAccount(acc);
+                  }}
+                >
+                  ⋯
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
 
       {#if hiddenAccounts.length > 0}
         <button
@@ -342,38 +449,61 @@
           </button>
         </div>
 
-        {#if recentTransactions.length === 0}
+        {#if recentRows.length === 0}
           <p class="empty-msg">Brak transakcji w wybranym zakresie kont.</p>
         {:else}
           <div class="recent-list">
-            {#each recentTransactions as tx (tx.id)}
-              <button type="button" class="recent-row" onclick={() => onOpenTx(tx)}>
-                <div class="recent-left">
-                  <div
-                    class="cat-circle"
-                    style="background:{tx.categoryColor}20; color:{tx.categoryColor};"
-                  >
-                    {tx.isTransfer ? '⇄' : (tx.categoryName?.[0] || '?').toUpperCase()}
-                  </div>
-                  <div class="recent-main">
-                    <div class="recent-payee">{tx.payee || tx.memo || tx.categoryName || 'Bez opisu'}</div>
-                    <div class="recent-meta">
-                      <span class="mono">{tx.date.slice(5)}</span>
-                      <span>· {tx.account}</span>
-                      {#if tx.isTransfer}
-                        <span class="mini-pill transfer">{tx.category}</span>
-                      {:else if tx.categoryName}
-                        <span class="mini-pill">{tx.categoryName}</span>
-                      {:else}
-                        <span class="mini-pill warn">Bez kategorii</span>
-                      {/if}
+            {#each recentRows as row (row.kind === 'split' ? `split-${row.tx.accountId}-${row.splitId}` : row.tx.id)}
+              {#if row.kind === 'split'}
+                <button type="button" class="recent-row" onclick={() => onOpenTx(row.tx)}>
+                  <div class="recent-left">
+                    <div class="cat-circle split-circle">✂</div>
+                    <div class="recent-main">
+                      <div class="recent-payee">{row.payee || 'Podział'}</div>
+                      <div class="recent-meta">
+                        <span class="mono">{row.date.slice(5)}</span>
+                        <span>· {row.tx.account}</span>
+                        <span class="mini-pill split">✂ {row.totalCount} poz.</span>
+                        {#if row.categories.length > 0}
+                          <span class="mini-pill">{row.categories.slice(0, 2).join(', ')}</span>
+                        {/if}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div class="recent-right mono {tx.isTransfer ? '' : tx.amount >= 0 ? 'pos' : 'neg'}">
-                  {formatMoney(tx.amount, tx.currency, true)}
-                </div>
-              </button>
+                  <div class="recent-right mono {row.amount >= 0 ? 'pos' : 'neg'}">
+                    {formatMoney(row.amount, row.tx.currency, true)}
+                  </div>
+                </button>
+              {:else}
+                {@const tx = row.tx}
+                <button type="button" class="recent-row" onclick={() => onOpenTx(tx)}>
+                  <div class="recent-left">
+                    <div
+                      class="cat-circle"
+                      style="background:{tx.categoryColor}20; color:{tx.categoryColor};"
+                    >
+                      {tx.isTransfer ? '⇄' : (tx.categoryName?.[0] || '?').toUpperCase()}
+                    </div>
+                    <div class="recent-main">
+                      <div class="recent-payee">{tx.payee || tx.memo || tx.categoryName || 'Bez opisu'}</div>
+                      <div class="recent-meta">
+                        <span class="mono">{tx.date.slice(5)}</span>
+                        <span>· {tx.account}</span>
+                        {#if tx.isTransfer}
+                          <span class="mini-pill transfer">{tx.category}</span>
+                        {:else if tx.categoryName}
+                          <span class="mini-pill">{tx.categoryName}</span>
+                        {:else}
+                          <span class="mini-pill warn">Bez kategorii</span>
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="recent-right mono {tx.isTransfer ? '' : tx.amount >= 0 ? 'pos' : 'neg'}">
+                    {formatMoney(tx.amount, tx.currency, true)}
+                  </div>
+                </button>
+              {/if}
             {/each}
           </div>
         {/if}
@@ -432,12 +562,36 @@
     font-size: 11px;
   }
 
+  .hero-pill-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hero-eye-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+  }
+  .hero-eye-btn:hover {
+    background: rgba(255, 255, 255, 0.28);
+  }
+
   .hero-value {
     font-size: clamp(26px, 4.8vw, 38px);
     font-weight: 800;
     letter-spacing: -0.03em;
     margin-top: 8px;
     line-height: 1.08;
+    cursor: pointer;
+  }
+  .hero-value.masked {
+    letter-spacing: 0.04em;
+    opacity: 0.92;
   }
 
   .cur-toggle {
@@ -792,6 +946,14 @@
   .mini-pill.err {
     background: var(--expense-bg);
     color: var(--expense);
+  }
+  .mini-pill.split {
+    background: rgba(139, 92, 246, 0.15);
+    color: #8b5cf6;
+  }
+  .split-circle {
+    background: rgba(139, 92, 246, 0.16);
+    color: #8b5cf6;
   }
   .empty-msg {
     color: var(--text-muted);
