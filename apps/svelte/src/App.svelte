@@ -4792,12 +4792,12 @@
     .sync-grid {
       flex: none;
       overflow: visible;
-      padding: 12px;
+      padding: 6px;
     }
 
     .topbar {
-      padding: 8px 12px;
-      gap: 8px;
+      padding: 6px 8px;
+      gap: 6px;
       flex-wrap: wrap;
     }
     .accounts-toggle {
@@ -4831,7 +4831,7 @@
     }
 
     .filter-bar {
-      padding: 8px 12px;
+      padding: 6px 8px;
     }
     .search-input {
       min-width: 0;
@@ -4874,10 +4874,10 @@
         'payee amount'
         'cat balance'
         'meta meta';
-      gap: 2px 10px;
-      padding: 10px 12px;
+      gap: 2px 8px;
+      padding: 8px 8px;
       border-bottom: 1px solid var(--border-subtle);
-      contain-intrinsic-size: auto 78px;
+      contain-intrinsic-size: auto 72px;
     }
     .ledger-table td {
       padding: 0;
@@ -4925,7 +4925,7 @@
       max-width: 100vw;
       height: 100dvh;
       border-left: none;
-      padding: 14px 14px 0;
+      padding: 10px 10px 0;
     }
     .drawer-footer {
       position: sticky;
@@ -5119,13 +5119,13 @@
     .topbar {
       flex-wrap: nowrap;
       justify-content: space-between;
-      padding: 8px 12px;
+      padding: 6px 8px;
     }
     .mobile-preset-strip {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 7px 12px;
+      gap: 4px;
+      padding: 5px 8px;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border-subtle);
       overflow-x: auto;

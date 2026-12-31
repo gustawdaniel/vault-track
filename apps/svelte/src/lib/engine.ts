@@ -562,8 +562,8 @@ function groupingLabelText(date: Date, grouping: ResolvedGrouping): string {
   if (grouping === 'day' || grouping === 'week') {
     return `${day}.${String(month + 1).padStart(2, '0')}`;
   }
-  if (grouping === 'month') return `${MONTH_LABELS[month]} ${year}`;
-  if (grouping === 'quarter') return `Q${Math.floor(month / 3) + 1} ${year}`;
+  if (grouping === 'month') return `${MONTH_LABELS[month]} '${year}`;
+  if (grouping === 'quarter') return `Q${Math.floor(month / 3) + 1} '${year}`;
   return String(date.getUTCFullYear());
 }
 
@@ -577,9 +577,9 @@ function resolveGrouping(
 
   const days = Math.floor((end.getTime() - start.getTime()) / 86_400_000) + 1;
   if (days <= 45) return 'day';
-  if (days <= 180) return 'week';
-  if (days <= 3650) return 'month';
-  if (days <= 7300) return 'quarter';
+  if (days <= 200) return 'week';
+  if (days <= 900) return 'month';
+  if (days <= 2200) return 'quarter';
   return 'year';
 }
 

@@ -74,7 +74,21 @@ const MONTH_SHORT = ['sty', 'lut', 'mar', 'kwi', 'maj', 'cze', 'lip', 'sie', 'wr
 
 function fmtMonthLabel(ym: string): string {
   const [y, m] = ym.split('-');
-  return `${MONTH_SHORT[Number(m) - 1] || m} ${String(y || '').slice(2)}`;
+  return `${MONTH_SHORT[Number(m) - 1] || m} '${String(y || '').slice(2)}`;
+}
+
+function fmtDayLabel(ymd: string): string {
+  const parts = ymd.split('-');
+  return `${parts[2] || ''}.${parts[1] || ''}`;
+}
+
+export function fmtCompactAxis(val: number): string {
+  const abs = Math.abs(val);
+  const sign = val < 0 ? '−' : '';
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace('.', ',')}M`;
+  if (abs >= 10_000) return `${sign}${Math.round(abs / 1000)}k`;
+  if (abs >= 1_000) return `${sign}${(abs / 1000).toFixed(1).replace('.', ',')}k`;
+  return `${sign}${Math.round(abs)}`;
 }
 
 function isCrypto(cur: Currency): boolean {
@@ -267,7 +281,8 @@ export function buildCategoryBreakdown(
 }
 
 /**
- * Historical Net Worth series (monthly) for the chosen accounts.
+ * Historical Net Worth series for the chosen accounts.
+ * Uses daily points for ranges <= 45 days, weekly for <= 200 days, and monthly for longer spans.
  * Always includes closed/hidden accounts belonging to the selected set so historical balances remain accurate.
  */
 export function buildNetWorthSeries(
@@ -286,73 +301,103 @@ export function buildNetWorthSeries(
   if (scopedAccounts.length === 0) return [];
   const accById = new Map(scopedAccounts.map((a) => [a.id, a]));
 
-  // Aggregate monthly net deltas per account
-  const deltasByMonth = new Map<string, Map<string, number>>();
-  let minMonth = '';
-  let maxMonth = '';
+  const deltasByDay = new Map<string, Map<string, number>>();
+  let minDay = '';
+  let maxDay = '';
   for (const tx of transactions) {
     if (!accById.has(tx.accountId)) continue;
-    const day = ledgerDay(tx);
-    if (!/^\d{4}-\d{2}/.test(day)) continue;
-    const ym = day.slice(0, 7);
-    if (!minMonth || ym < minMonth) minMonth = ym;
-    if (!maxMonth || ym > maxMonth) maxMonth = ym;
-    let m = deltasByMonth.get(ym);
+    const day = ledgerDay(tx).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if (!minDay || day < minDay) minDay = day;
+    if (!maxDay || day > maxDay) maxDay = day;
+    let m = deltasByDay.get(day);
     if (!m) {
       m = new Map();
-      deltasByMonth.set(ym, m);
+      deltasByDay.set(day, m);
     }
     m.set(tx.accountId, (m.get(tx.accountId) || 0) + tx.amount);
   }
-  if (!minMonth || !maxMonth) return [];
+  if (!minDay || !maxDay) return [];
 
-  const startYm = dateFrom ? dateFrom.slice(0, 7) : minMonth;
-  const endYm = dateTo ? dateTo.slice(0, 7) : maxMonth;
+  const startDay = dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) ? dateFrom : minDay;
+  const endDay = dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo) ? dateTo : maxDay;
+  if (startDay > endDay) return [];
 
-  // Walk every month from minMonth through endYm so running balances start accurately
+  const spanDays = Math.max(
+    1,
+    Math.round((Date.parse(`${endDay}T00:00:00Z`) - Date.parse(`${startDay}T00:00:00Z`)) / 86_400_000) + 1,
+  );
+  const stepMode: 'day' | 'week' | 'month' =
+    spanDays <= 45 ? 'day' : spanDays <= 200 ? 'week' : 'month';
+
+  const sortedDays = [...deltasByDay.keys()].sort();
   const runningByAcc = new Map<string, number>();
-  const points: NetWorthPoint[] = [];
-  let [y, m] = minMonth.split('-').map(Number) as [number, number];
-  const [ey, em] = endYm.split('-').map(Number) as [number, number];
+  let txDayIdx = 0;
 
-  while (y < ey || (y === ey && m <= em)) {
-    const ym = `${y}-${String(m).padStart(2, '0')}`;
-    const monthDeltas = deltasByMonth.get(ym);
-    if (monthDeltas) {
-      for (const [accId, delta] of monthDeltas) {
+  const advanceUpTo = (cutoffDay: string) => {
+    while (txDayIdx < sortedDays.length && sortedDays[txDayIdx]! <= cutoffDay) {
+      const dm = deltasByDay.get(sortedDays[txDayIdx]!)!;
+      for (const [accId, delta] of dm) {
         runningByAcc.set(accId, (runningByAcc.get(accId) || 0) + delta);
       }
+      txDayIdx += 1;
     }
+  };
 
-    if (ym >= startYm) {
-      let fiat = 0;
-      let crypto = 0;
-      for (const [accId, bal] of runningByAcc) {
-        if (Math.abs(bal) < 1e-9) continue;
-        const acc = accById.get(accId);
-        if (!acc) continue;
-        const val = convertAtMonth(bal, acc.currency, baseCurrency, ym, historyRates, liveRates);
-        if (isCrypto(acc.currency)) crypto += val;
-        else fiat += val;
+  const snapshotAt = (cutoffDay: string, label: string): NetWorthPoint => {
+    advanceUpTo(cutoffDay);
+    const ym = cutoffDay.slice(0, 7);
+    let fiat = 0;
+    let crypto = 0;
+    for (const [accId, bal] of runningByAcc) {
+      if (Math.abs(bal) < 1e-9) continue;
+      const acc = accById.get(accId);
+      if (!acc) continue;
+      const val = convertAtMonth(bal, acc.currency, baseCurrency, ym, historyRates, liveRates);
+      if (isCrypto(acc.currency)) crypto += val;
+      else fiat += val;
+    }
+    return {
+      month: stepMode === 'month' ? ym : cutoffDay,
+      label,
+      total: roundCurrency(fiat + crypto, baseCurrency),
+      fiat: roundCurrency(fiat, baseCurrency),
+      crypto: roundCurrency(crypto, baseCurrency),
+    };
+  };
+
+  const points: NetWorthPoint[] = [];
+
+  if (stepMode === 'month') {
+    const startYm = startDay.slice(0, 7);
+    const endYm = endDay.slice(0, 7);
+    let [y, m] = startYm.split('-').map(Number) as [number, number];
+    const [ey, em] = endYm.split('-').map(Number) as [number, number];
+    while (y < ey || (y === ey && m <= em)) {
+      const ym = `${y}-${String(m).padStart(2, '0')}`;
+      const lastDom = `${ym}-31`;
+      points.push(snapshotAt(lastDom, fmtMonthLabel(ym)));
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
       }
-      points.push({
-        month: ym,
-        label: fmtMonthLabel(ym),
-        total: roundCurrency(fiat + crypto, baseCurrency),
-        fiat: roundCurrency(fiat, baseCurrency),
-        crypto: roundCurrency(crypto, baseCurrency),
-      });
     }
-
-    m += 1;
-    if (m > 12) {
-      m = 1;
-      y += 1;
+  } else {
+    const stepDays = stepMode === 'day' ? 1 : 7;
+    let curMs = Date.parse(`${startDay}T00:00:00Z`);
+    const endMs = Date.parse(`${endDay}T00:00:00Z`);
+    while (curMs <= endMs) {
+      const ymd = new Date(curMs).toISOString().slice(0, 10);
+      points.push(snapshotAt(ymd, fmtDayLabel(ymd)));
+      curMs += stepDays * 86_400_000;
+    }
+    if (points.length === 0 || points[points.length - 1]!.month !== endDay) {
+      points.push(snapshotAt(endDay, fmtDayLabel(endDay)));
     }
   }
 
   if (points.length <= maxPoints) return points;
-  // Evenly downsample long multi-year series while always keeping the first and last month
   const step = (points.length - 1) / (maxPoints - 1);
   return Array.from({ length: maxPoints }, (_, i) => points[Math.round(i * step)]!);
 }
@@ -564,6 +609,7 @@ function isIncomeRow(t: { amount: number; category?: string }): boolean {
 }
 
 export interface CategoryEvolutionSeries {
+  resolvedGrouping: 'day' | 'week' | 'month' | 'quarter' | 'year';
   categories: Array<{ name: string; color: string; total: number }>;
   periods: Array<{
     key: string;
@@ -574,7 +620,49 @@ export interface CategoryEvolutionSeries {
   maxPeriodTotal: number;
 }
 
-/** Stacked evolution of top expense categories across time (month / quarter / year). */
+function startOfBucketUtc(d: Date, g: 'day' | 'week' | 'month' | 'quarter' | 'year'): Date {
+  const r = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  if (g === 'day') return r;
+  if (g === 'week') {
+    const monOffset = (r.getUTCDay() + 6) % 7;
+    r.setUTCDate(r.getUTCDate() - monOffset);
+    return r;
+  }
+  r.setUTCDate(1);
+  if (g === 'month') return r;
+  if (g === 'quarter') {
+    r.setUTCMonth(Math.floor(r.getUTCMonth() / 3) * 3);
+    return r;
+  }
+  r.setUTCMonth(0);
+  return r;
+}
+
+function stepBucketUtc(d: Date, g: 'day' | 'week' | 'month' | 'quarter' | 'year'): Date {
+  const r = new Date(d.getTime());
+  if (g === 'day') r.setUTCDate(r.getUTCDate() + 1);
+  else if (g === 'week') r.setUTCDate(r.getUTCDate() + 7);
+  else if (g === 'month') r.setUTCMonth(r.getUTCMonth() + 1);
+  else if (g === 'quarter') r.setUTCMonth(r.getUTCMonth() + 3);
+  else r.setUTCFullYear(r.getUTCFullYear() + 1);
+  return r;
+}
+
+function labelForBucket(d: Date, g: 'day' | 'week' | 'month' | 'quarter' | 'year'): { key: string; label: string } {
+  const ymd = d.toISOString().slice(0, 10);
+  const y = String(d.getUTCFullYear());
+  const y2 = y.slice(2);
+  const m = d.getUTCMonth();
+  if (g === 'day' || g === 'week') return { key: ymd, label: fmtDayLabel(ymd) };
+  if (g === 'month') return { key: ymd.slice(0, 7), label: `${MONTH_SHORT[m]} '${y2}` };
+  if (g === 'quarter') {
+    const q = Math.floor(m / 3) + 1;
+    return { key: `${y}-Q${q}`, label: `Q${q} '${y2}` };
+  }
+  return { key: y, label: y };
+}
+
+/** Stacked evolution of top expense categories across continuous adaptive time buckets (day/week/month/quarter/year). */
 export function buildCategoryEvolution(
   transactions: EnrichedTransaction[],
   baseCurrency: Currency,
@@ -582,66 +670,76 @@ export function buildCategoryEvolution(
   grouping: 'auto' | 'day' | 'week' | 'month' | 'quarter' | 'year' = 'auto',
   mode: 'group' | 'detail' = 'group',
   topN = 6,
-  maxPeriods = 30,
+  maxPeriods = 40,
+  dateFrom = '',
+  dateTo = '',
 ): CategoryEvolutionSeries {
-  const expenses = transactions.filter((t) => isExpenseRow(t));
+  const expenses = transactions.filter((t) => isExpenseRow(t) && /^\d{4}-\d{2}-\d{2}/.test(t.date));
   if (expenses.length === 0) {
-    return { categories: [], periods: [], maxPeriodTotal: 0 };
+    return { resolvedGrouping: 'month', categories: [], periods: [], maxPeriodTotal: 0 };
   }
 
-  let minDate = expenses[0]!.date;
-  let maxDate = expenses[0]!.date;
+  let minDate = expenses[0]!.date.slice(0, 10);
+  let maxDate = expenses[0]!.date.slice(0, 10);
   for (const t of expenses) {
-    if (t.date < minDate) minDate = t.date;
-    if (t.date > maxDate) maxDate = t.date;
+    const d = t.date.slice(0, 10);
+    if (d < minDate) minDate = d;
+    if (d > maxDate) maxDate = d;
   }
 
+  const startStr = dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) ? dateFrom : minDate;
+  const endStr = dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo) ? dateTo : maxDate;
   const spanDays = Math.max(
     1,
-    Math.round((Date.parse(`${maxDate}T00:00:00Z`) - Date.parse(`${minDate}T00:00:00Z`)) / 86_400_000),
+    Math.round((Date.parse(`${endStr}T00:00:00Z`) - Date.parse(`${startStr}T00:00:00Z`)) / 86_400_000) + 1,
   );
-  const resolved: 'month' | 'quarter' | 'year' =
-    grouping === 'year'
-      ? 'year'
-      : grouping === 'quarter'
-        ? 'quarter'
-        : grouping === 'month' || grouping === 'day' || grouping === 'week'
-          ? 'month'
-          : spanDays > 1100
-            ? 'year'
-            : spanDays > 420
+
+  const resolvedGrouping: 'day' | 'week' | 'month' | 'quarter' | 'year' =
+    grouping !== 'auto'
+      ? grouping
+      : spanDays <= 45
+        ? 'day'
+        : spanDays <= 200
+          ? 'week'
+          : spanDays <= 900
+            ? 'month'
+            : spanDays <= 2200
               ? 'quarter'
-              : 'month';
+              : 'year';
 
-  const bucketOf = (date: string): { key: string; label: string } => {
-    const y = date.slice(0, 4);
-    const m = Number(date.slice(5, 7));
-    if (resolved === 'year') return { key: y, label: y };
-    if (resolved === 'quarter') {
-      const q = Math.floor((m - 1) / 3) + 1;
-      return { key: `${y}-Q${q}`, label: `Q${q} '${y.slice(2)}` };
-    }
-    const ym = date.slice(0, 7);
-    return { key: ym, label: fmtMonthLabel(ym) };
-  };
+  // Continuous bucket spine from startStr through endStr (zero-filled!)
+  const startBucket = startOfBucketUtc(new Date(`${startStr}T00:00:00Z`), resolvedGrouping);
+  const endBucket = startOfBucketUtc(new Date(`${endStr}T00:00:00Z`), resolvedGrouping);
+  const spine: Array<{ key: string; label: string }> = [];
+  let cursor = new Date(startBucket.getTime());
+  while (cursor.getTime() <= endBucket.getTime() && spine.length < 400) {
+    spine.push(labelForBucket(cursor, resolvedGrouping));
+    cursor = stepBucketUtc(cursor, resolvedGrouping);
+  }
+  const trimmedSpine = spine.length > maxPeriods ? spine.slice(spine.length - maxPeriods) : spine;
+  const spineSet = new Set(trimmedSpine.map((s) => s.key));
 
-  // Totals per category to pick Top N
   const catTotals = new Map<string, number>();
-  const periodMap = new Map<string, { label: string; raw: Map<string, number> }>();
+  const periodMap = new Map<string, Map<string, number>>();
 
   for (const t of expenses) {
+    const dStr = t.date.slice(0, 10);
+    if (dStr < startStr || dStr > endStr) continue;
+    const bDate = startOfBucketUtc(new Date(`${dStr}T00:00:00Z`), resolvedGrouping);
+    const { key } = labelForBucket(bDate, resolvedGrouping);
+    if (!spineSet.has(key)) continue;
+
     const rawCat = t.categoryName || 'Bez kategorii';
     const cat = mode === 'group' ? topLevelCategory(rawCat) : rawCat;
     const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
     catTotals.set(cat, (catTotals.get(cat) || 0) + val);
 
-    const b = bucketOf(t.date);
-    let entry = periodMap.get(b.key);
-    if (!entry) {
-      entry = { label: b.label, raw: new Map() };
-      periodMap.set(b.key, entry);
+    let raw = periodMap.get(key);
+    if (!raw) {
+      raw = new Map();
+      periodMap.set(key, raw);
     }
-    entry.raw.set(cat, (entry.raw.get(cat) || 0) + val);
+    raw.set(cat, (raw.get(cat) || 0) + val);
   }
 
   const sortedCats = [...catTotals.entries()].sort((a, b) => b[1] - a[1]);
@@ -663,27 +761,26 @@ export function buildCategoryEvolution(
     });
   }
 
-  const sortedKeys = [...periodMap.keys()].sort();
-  const trimmedKeys = sortedKeys.length > maxPeriods ? sortedKeys.slice(sortedKeys.length - maxPeriods) : sortedKeys;
-
   let maxPeriodTotal = 0;
-  const periods = trimmedKeys.map((key) => {
-    const entry = periodMap.get(key)!;
+  const periods = trimmedSpine.map(({ key, label }) => {
+    const raw = periodMap.get(key);
     const values: Record<string, number> = {};
     for (const c of categories) values[c.name] = 0;
     let total = 0;
-    for (const [cat, val] of entry.raw) {
-      const target = topSet.has(cat) ? cat : 'Inne';
-      values[target] = (values[target] || 0) + val;
-      total += val;
+    if (raw) {
+      for (const [cat, val] of raw) {
+        const target = topSet.has(cat) ? cat : 'Inne';
+        values[target] = (values[target] || 0) + val;
+        total += val;
+      }
     }
     for (const k of Object.keys(values)) values[k] = roundCurrency(values[k]!, baseCurrency);
     total = roundCurrency(total, baseCurrency);
     if (total > maxPeriodTotal) maxPeriodTotal = total;
-    return { key, label: entry.label, total, values };
+    return { key, label, total, values };
   });
 
-  return { categories, periods, maxPeriodTotal };
+  return { resolvedGrouping, categories, periods, maxPeriodTotal };
 }
 
 export interface SankeyNodeItem {
@@ -886,4 +983,183 @@ export function buildLargestExpenses(
     });
   }
   return items.sort((a, b) => b.amountInBase - a.amountInBase).slice(0, limit);
+}
+
+export interface SpendingHeatmapDay {
+  date: string;
+  label: string;
+  amount: number;
+  count: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface SpendingHeatmapData {
+  weeks: Array<Array<SpendingHeatmapDay | null>>; // each week has 7 slots Mon..Sun
+  totalDays: number;
+  zeroSpendDays: number;
+  zeroSpendPct: number;
+  longestZeroStreak: number;
+  avgDailySpend: number;
+  maxDayAmount: number;
+}
+
+/** GitHub-style daily spending intensity matrix for the last `maxWeeks` weeks ending at `endDate`. */
+export function buildSpendingHeatmap(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+  dateFrom = '',
+  dateTo = '',
+  maxWeeks = 18,
+  today = new Date().toISOString().slice(0, 10),
+): SpendingHeatmapData {
+  const endStr = dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo) ? dateTo : today;
+  const endMs = Date.parse(`${endStr}T00:00:00Z`);
+  const maxStartMs = endMs - (maxWeeks * 7 - 1) * 86_400_000;
+  const fromMs =
+    dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)
+      ? Math.max(maxStartMs, Date.parse(`${dateFrom}T00:00:00Z`))
+      : maxStartMs;
+  const startStr = new Date(Math.min(fromMs, endMs)).toISOString().slice(0, 10);
+
+  const byDay = new Map<string, { amount: number; count: number }>();
+  for (const t of transactions) {
+    if (!isExpenseRow(t)) continue;
+    const d = t.date.slice(0, 10);
+    if (d < startStr || d > endStr) continue;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    const entry = byDay.get(d) || { amount: 0, count: 0 };
+    entry.amount += val;
+    entry.count += 1;
+    byDay.set(d, entry);
+  }
+
+  const nonZeroAmounts = [...byDay.values()].map((v) => v.amount).filter((a) => a > 0).sort((a, b) => a - b);
+  const q = (p: number) => (nonZeroAmounts.length ? nonZeroAmounts[Math.min(nonZeroAmounts.length - 1, Math.floor(nonZeroAmounts.length * p))]! : 0);
+  const t1 = q(0.25);
+  const t2 = q(0.55);
+  const t3 = q(0.85);
+
+  const days: SpendingHeatmapDay[] = [];
+  let curMs = Date.parse(`${startStr}T00:00:00Z`);
+  let zeroSpendDays = 0;
+  let longestZeroStreak = 0;
+  let curStreak = 0;
+  let totalSpend = 0;
+  let maxDayAmount = 0;
+
+  while (curMs <= endMs) {
+    const ymd = new Date(curMs).toISOString().slice(0, 10);
+    const info = byDay.get(ymd);
+    const amount = roundCurrency(info?.amount ?? 0, baseCurrency);
+    const count = info?.count ?? 0;
+    totalSpend += amount;
+    if (amount > maxDayAmount) maxDayAmount = amount;
+
+    let level: 0 | 1 | 2 | 3 | 4 = 0;
+    if (amount <= 0) {
+      zeroSpendDays += 1;
+      curStreak += 1;
+      if (curStreak > longestZeroStreak) longestZeroStreak = curStreak;
+    } else {
+      curStreak = 0;
+      if (amount >= t3) level = 4;
+      else if (amount >= t2) level = 3;
+      else if (amount >= t1) level = 2;
+      else level = 1;
+    }
+
+    days.push({ date: ymd, label: fmtDayLabel(ymd), amount, count, level });
+    curMs += 86_400_000;
+  }
+
+  // Group into Mon..Sun week columns
+  const weeks: Array<Array<SpendingHeatmapDay | null>> = [];
+  let currentWeek: Array<SpendingHeatmapDay | null> = Array(7).fill(null);
+  for (const day of days) {
+    const monIdx = (new Date(`${day.date}T12:00:00Z`).getUTCDay() + 6) % 7;
+    if (monIdx === 0 && currentWeek.some((x) => x !== null)) {
+      weeks.push(currentWeek);
+      currentWeek = Array(7).fill(null);
+    }
+    currentWeek[monIdx] = day;
+  }
+  if (currentWeek.some((x) => x !== null)) weeks.push(currentWeek);
+
+  const totalDays = days.length;
+  return {
+    weeks,
+    totalDays,
+    zeroSpendDays,
+    zeroSpendPct: totalDays > 0 ? Math.round((zeroSpendDays / totalDays) * 100) : 0,
+    longestZeroStreak,
+    avgDailySpend: totalDays > 0 ? roundCurrency(totalSpend / totalDays, baseCurrency) : 0,
+    maxDayAmount: roundCurrency(maxDayAmount, baseCurrency),
+  };
+}
+
+export interface MonthlySeasonalityData {
+  months: Array<{ monthIndex: number; label: string; avgSpend: number; yearsCount: number }>;
+  peakMonth: string | null;
+  lowMonth: string | null;
+  paretoTop10Share: number; // % of total spend coming from the top 10% largest transactions
+  expenseTxCount: number;
+}
+
+/** Calendar-month seasonality (Jan–Dec average monthly spend) + Pareto 10% spend concentration. */
+export function buildMonthlySeasonality(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+): MonthlySeasonalityData {
+  const ymTotals = new Map<string, number>();
+  const amounts: number[] = [];
+
+  for (const t of transactions) {
+    if (!isExpenseRow(t) || !/^\d{4}-\d{2}/.test(t.date)) continue;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    if (val <= 0) continue;
+    const ym = t.date.slice(0, 7);
+    ymTotals.set(ym, (ymTotals.get(ym) || 0) + val);
+    amounts.push(val);
+  }
+
+  const byCalMonth = Array.from({ length: 12 }, (_, i) => ({
+    monthIndex: i,
+    label: MONTH_SHORT[i]!,
+    sum: 0,
+    yearsCount: 0,
+  }));
+  for (const [ym, total] of ymTotals) {
+    const mIdx = Number(ym.slice(5, 7)) - 1;
+    if (mIdx >= 0 && mIdx < 12) {
+      byCalMonth[mIdx]!.sum += total;
+      byCalMonth[mIdx]!.yearsCount += 1;
+    }
+  }
+
+  const months = byCalMonth.map((b) => ({
+    monthIndex: b.monthIndex,
+    label: b.label,
+    avgSpend: b.yearsCount > 0 ? roundCurrency(b.sum / b.yearsCount, baseCurrency) : 0,
+    yearsCount: b.yearsCount,
+  }));
+
+  const active = months.filter((m) => m.yearsCount > 0);
+  const peakMonth = active.length ? active.slice().sort((a, b) => b.avgSpend - a.avgSpend)[0]!.label : null;
+  const lowMonth = active.length ? active.slice().sort((a, b) => a.avgSpend - b.avgSpend)[0]!.label : null;
+
+  amounts.sort((a, b) => b - a);
+  const totalAmt = amounts.reduce((s, a) => s + a, 0);
+  const top10Count = Math.max(1, Math.ceil(amounts.length * 0.1));
+  const top10Sum = amounts.slice(0, top10Count).reduce((s, a) => s + a, 0);
+  const paretoTop10Share = totalAmt > 0 ? Math.round((top10Sum / totalAmt) * 100) : 0;
+
+  return {
+    months,
+    peakMonth,
+    lowMonth,
+    paretoTop10Share,
+    expenseTxCount: amounts.length,
+  };
 }

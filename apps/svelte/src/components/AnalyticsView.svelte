@@ -5,12 +5,16 @@
     buildCategoryEvolution,
     buildCurrencyAllocation,
     buildLargestExpenses,
+    buildMonthlySeasonality,
     buildNetWorthSeries,
+    buildSpendingHeatmap,
     buildTopPayees,
     buildWeekdaySpending,
     detectRecurringExpenses,
     EDITORIAL_PALETTE,
+    fmtCompactAxis,
     formatBenchmarkAmount,
+    type SpendingHeatmapDay,
   } from '../lib/analytics';
   import {
     buildCashflowAnalytics,
@@ -73,12 +77,56 @@
   let selectedEvoIdx = $state<number | null>(null);
   let selectedDonutIdx = $state<number | null>(null);
   let selectedSavIdx = $state<number | null>(null);
+  let selectedHeatDay = $state<SpendingHeatmapDay | null>(null);
   let hoveredSankey = $state<string | null>(null);
   let evoScale = $state<'abs' | 'pct'>('abs');
   let evoMode = $state<'group' | 'detail'>('group');
+  let evoChartType = $state<'bars' | 'area'>('bars');
   let donutMode = $state<'group' | 'detail'>('group');
 
   const convertBaseToPln = (val: number) => convertCurrency(val, baseCurrency, 'PLN');
+
+  const QUICK_RANGES: Array<{ id: string; label: string; days: number | null }> = [
+    { id: '7d', label: '7D', days: 7 },
+    { id: '30d', label: '30D', days: 30 },
+    { id: '90d', label: '3M', days: 90 },
+    { id: '180d', label: '6M', days: 180 },
+    { id: '365d', label: '1R', days: 365 },
+    { id: '730d', label: '2R', days: 730 },
+    { id: 'all', label: 'Wszystko', days: null },
+  ];
+
+  let activeQuickId = $derived.by(() => {
+    if (!dateFrom && !dateTo) return 'all';
+    if (!dateFrom || !dateTo) return '';
+    const diff =
+      Math.round((Date.parse(`${dateTo}T00:00:00Z`) - Date.parse(`${dateFrom}T00:00:00Z`)) / 86_400_000) + 1;
+    const match = QUICK_RANGES.find((r) => r.days !== null && Math.abs(r.days - diff) <= 2);
+    return match ? match.id : '';
+  });
+
+  function setQuickDays(days: number | null) {
+    selectedNwIdx = null;
+    selectedCashIdx = null;
+    selectedEvoIdx = null;
+    selectedSavIdx = null;
+    selectedHeatDay = null;
+    if (days === null) {
+      onSetDateRange('', '');
+      return;
+    }
+    const end = new Date();
+    const start = new Date(end.getTime() - (days - 1) * 86_400_000);
+    onSetDateRange(start.toISOString().slice(0, 10), end.toISOString().slice(0, 10));
+  }
+
+  const GROUPING_DESC: Record<string, string> = {
+    day: 'słupki dzienne',
+    week: 'słupki tygodniowe',
+    month: 'słupki miesięczne',
+    quarter: 'słupki kwartalne',
+    year: 'słupki roczne',
+  };
 
   let rangedTransactions = $derived(
     scopedTransactions.filter(
@@ -116,7 +164,7 @@
     buildCategoryBreakdown(scopedTransactions, baseCurrency, convertCurrency, dateFrom, dateTo),
   );
 
-  // Top-level grouped categories for the Donut chart when donutMode === 'group'
+  // Donut items (grouped top-level or detailed subcategories)
   let donutItems = $derived.by(() => {
     if (donutMode === 'detail') {
       const top = categories.slice(0, 7).map((c, i) => ({
@@ -177,7 +225,6 @@
     return head;
   });
 
-  // Donut SVG arc segments (circumference-based stroke-dasharray)
   const DONUT_R = 64;
   const DONUT_C = 2 * Math.PI * DONUT_R;
   let donutTotal = $derived(donutItems.reduce((s, d) => s + d.amount, 0));
@@ -203,40 +250,74 @@
       : null,
   );
 
+  // Adaptive Category Evolution (continuous buckets: day/week/month/quarter/year!)
   let evolution = $derived(
-    buildCategoryEvolution(rangedTransactions, baseCurrency, convertCurrency, grouping, evoMode, 6, 30),
+    buildCategoryEvolution(
+      rangedTransactions,
+      baseCurrency,
+      convertCurrency,
+      grouping,
+      evoMode,
+      6,
+      40,
+      dateFrom,
+      dateTo,
+    ),
   );
 
-  // Stacked area SVG geometry for Category Evolution
-  const EVO_W = 680;
-  const EVO_H = 210;
-  const EVO_PAD_L = 12;
-  const EVO_PAD_R = 12;
+  const EVO_W = 700;
+  const EVO_H = 220;
+  const EVO_PAD_L = 44;
+  const EVO_PAD_R = 10;
   const EVO_PAD_T = 12;
   const EVO_PAD_B = 26;
   let evoGeometry = $derived.by(() => {
     const periods = evolution.periods;
     const cats = evolution.categories;
-    if (periods.length === 0 || cats.length === 0) {
-      return {
-        xs: [] as number[],
-        layers: [] as Array<{ name: string; color: string; path: string }>,
-      };
-    }
     const plotW = EVO_W - EVO_PAD_L - EVO_PAD_R;
     const plotH = EVO_H - EVO_PAD_T - EVO_PAD_B;
-    const xs = periods.map((_, i) =>
-      periods.length === 1 ? EVO_W / 2 : EVO_PAD_L + (i / (periods.length - 1)) * plotW,
-    );
+    if (periods.length === 0 || cats.length === 0) {
+      return {
+        colW: 10,
+        xs: [] as number[],
+        bars: [] as Array<{ i: number; x: number; w: number; segments: Array<{ name: string; color: string; y: number; h: number }> }>,
+        layers: [] as Array<{ name: string; color: string; path: string }>,
+        yTicks: [] as Array<{ y: number; label: string }>,
+      };
+    }
 
-    // Build cumulative top/bottom arrays per category (stacked bottom-up)
+    const stepW = plotW / periods.length;
+    const barW = Math.max(3, Math.min(34, stepW * 0.72));
+    const xs = periods.map((_, i) => EVO_PAD_L + stepW * i + stepW / 2);
+
+    const maxY = evoScale === 'pct' ? 100 : (evolution.maxPeriodTotal || 1);
+    const yTicks = [0, 0.5, 1].map((frac) => ({
+      y: EVO_PAD_T + plotH * (1 - frac),
+      label: evoScale === 'pct' ? `${Math.round(frac * 100)}%` : fmtCompactAxis(maxY * frac),
+    }));
+
+    // Stacked Bars geometry
+    const bars = periods.map((p, i) => {
+      const denom = evoScale === 'pct' ? (p.total || 1) : (evolution.maxPeriodTotal || 1);
+      let accY = EVO_PAD_T + plotH;
+      const segments: Array<{ name: string; color: string; y: number; h: number }> = [];
+      for (const cat of cats) {
+        const val = p.values[cat.name] || 0;
+        if (val <= 0) continue;
+        const h = Math.max(1, (val / denom) * plotH);
+        const y = accY - h;
+        segments.push({ name: cat.name, color: cat.color, y, h });
+        accY = y;
+      }
+      return { i, x: xs[i]! - barW / 2, w: barW, segments };
+    });
+
+    // Stacked Area geometry (when user toggles to 'area')
     const cumBottom = periods.map(() => 0);
     const layers: Array<{ name: string; color: string; path: string }> = [];
-
     for (const cat of cats) {
       const topPts: Array<[number, number]> = [];
       const botPts: Array<[number, number]> = [];
-
       for (let i = 0; i < periods.length; i++) {
         const p = periods[i]!;
         const rawVal = p.values[cat.name] || 0;
@@ -244,36 +325,24 @@
         const normBot = cumBottom[i]! / denom;
         const normTop = (cumBottom[i]! + rawVal) / denom;
         cumBottom[i] = cumBottom[i]! + rawVal;
-
-        const yBot = EVO_PAD_T + plotH * (1 - normBot);
-        const yTop = EVO_PAD_T + plotH * (1 - normTop);
-        topPts.push([xs[i]!, yTop]);
-        botPts.push([xs[i]!, yBot]);
+        topPts.push([xs[i]!, EVO_PAD_T + plotH * (1 - normTop)]);
+        botPts.push([xs[i]!, EVO_PAD_T + plotH * (1 - normBot)]);
       }
-
       if (periods.length === 1) {
         const x = xs[0]!;
-        const [_, yTop] = topPts[0]!;
-        const [__, yBot] = botPts[0]!;
         layers.push({
           name: cat.name,
           color: cat.color,
-          path: `M ${x - 24} ${yTop} L ${x + 24} ${yTop} L ${x + 24} ${yBot} L ${x - 24} ${yBot} Z`,
+          path: `M ${x - 20} ${topPts[0]![1]} L ${x + 20} ${topPts[0]![1]} L ${x + 20} ${botPts[0]![1]} L ${x - 20} ${botPts[0]![1]} Z`,
         });
       } else {
-        const dTop = topPts
-          .map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`)
-          .join(' ');
-        const dBot = botPts
-          .slice()
-          .reverse()
-          .map(([x, y]) => `L ${x.toFixed(1)} ${y.toFixed(1)}`)
-          .join(' ');
+        const dTop = topPts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+        const dBot = botPts.slice().reverse().map(([x, y]) => `L ${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
         layers.push({ name: cat.name, color: cat.color, path: `${dTop} ${dBot} Z` });
       }
     }
 
-    return { xs, layers };
+    return { colW: stepW, xs, bars, layers, yTicks };
   });
 
   let activeEvoPeriod = $derived(
@@ -290,11 +359,11 @@
   let sankey = $derived(buildCashflowSankey(rangedTransactions, baseCurrency, convertCurrency));
   const SK_W = 680;
   const SK_H = 260;
-  const SK_TOP = 16;
-  const SK_BOT = 16;
+  const SK_TOP = 18;
+  const SK_BOT = 14;
   let sankeyLayout = $derived.by(() => {
     if (sankey.totalFlow <= 0) {
-      return { left: [], right: [], centerY: SK_TOP, centerH: SK_H - SK_TOP - SK_BOT, linksLeft: [], linksRight: [] };
+      return { left: [], right: [], centerX: SK_W / 2 - 6, centerW: 12, centerY: SK_TOP, centerH: 100, linksLeft: [], linksRight: [] };
     }
     const usableH = SK_H - SK_TOP - SK_BOT;
     const gap = 8;
@@ -311,8 +380,8 @@
       });
     };
 
-    const left = layoutColumn(sankey.sources, 130);
-    const right = layoutColumn(sankey.targets, SK_W - 142);
+    const left = layoutColumn(sankey.sources, 134);
+    const right = layoutColumn(sankey.targets, SK_W - 146);
 
     const centerX = SK_W / 2 - 6;
     const centerW = 12;
@@ -366,6 +435,13 @@
         ]!,
   );
 
+  // Spending Heatmap & Monthly Seasonality
+  let heatmap = $derived(
+    buildSpendingHeatmap(rangedTransactions, baseCurrency, convertCurrency, dateFrom, dateTo, 18),
+  );
+  let seasonality = $derived(buildMonthlySeasonality(scopedTransactions, baseCurrency, convertCurrency));
+  let maxSeasonAvg = $derived(Math.max(...seasonality.months.map((m) => m.avgSpend), 1));
+
   let allocation = $derived(
     buildCurrencyAllocation(accountsWithMeta, selectedAccountIds, baseCurrency, convertCurrency),
   );
@@ -389,7 +465,6 @@
   let avgPeriodExp = $derived(
     cashflow.periods.length > 0 ? cashflow.totalExpense / cashflow.periods.length : 0,
   );
-  // Monthly burn estimate (based on distinct months in ranged expenses) for Runway KPI
   let avgMonthlyBurn = $derived.by(() => {
     const months = new Set(rangedTransactions.filter((t) => !t.isTransfer && t.amount < 0).map((t) => t.date.slice(0, 7)));
     return months.size > 0 ? cashflow.totalExpense / months.size : 0;
@@ -402,40 +477,50 @@
   const fmtBench = (amount: number, date = today) =>
     formatBenchmarkAmount(amount, date, benchmark, baseCurrency, history, convertBaseToPln).formatted;
 
-  function setQuickDays(days: number | null) {
-    if (days === null) {
-      onSetDateRange('', '');
-      return;
-    }
-    const end = new Date();
-    const start = new Date(end.getTime() - (days - 1) * 86_400_000);
-    onSetDateRange(start.toISOString().slice(0, 10), end.toISOString().slice(0, 10));
-  }
-
-  // SVG Net Worth geometry
-  const W = 360;
-  const H = 155;
+  // SVG Net Worth geometry with Y-axis ticks & period delta
+  const NW_W = 420;
+  const NW_H = 175;
+  const NW_PAD_L = 44;
+  const NW_PAD_R = 12;
+  const NW_PAD_T = 12;
+  const NW_PAD_B = 24;
   let nwGeometry = $derived.by(() => {
-    if (netWorthSeries.length === 0) return { pts: [] as Array<{ x: number; y: number; i: number }>, line: '', area: '' };
+    if (netWorthSeries.length === 0) {
+      return { pts: [] as Array<{ x: number; y: number; i: number }>, line: '', area: '', yTicks: [] as Array<{ y: number; label: string }>, delta: null as null | { diff: number; pct: number | null } };
+    }
     const values = netWorthSeries.map(
-      (pt) => formatBenchmarkAmount(pt.total, `${pt.month}-28`, benchmark, baseCurrency, history, convertBaseToPln).value,
+      (pt) => formatBenchmarkAmount(pt.total, pt.month.length === 7 ? `${pt.month}-28` : pt.month, benchmark, baseCurrency, history, convertBaseToPln).value,
     );
     const min = Math.min(...values);
     const max = Math.max(...values);
-    const span = max - min || 1;
+    const span = max - min || Math.max(Math.abs(max) * 0.1, 1);
     const padMin = min - span * 0.08;
     const padMax = max + span * 0.08;
+    const plotW = NW_W - NW_PAD_L - NW_PAD_R;
+    const plotH = NW_H - NW_PAD_T - NW_PAD_B;
+
     const pts = values.map((v, i) => {
       const x =
         netWorthSeries.length === 1
-          ? W / 2
-          : 16 + (i / (netWorthSeries.length - 1)) * (W - 32);
-      const y = H - 22 - ((v - padMin) / (padMax - padMin || 1)) * (H - 36);
+          ? NW_PAD_L + plotW / 2
+          : NW_PAD_L + (i / (netWorthSeries.length - 1)) * plotW;
+      const y = NW_PAD_T + plotH * (1 - (v - padMin) / (padMax - padMin || 1));
       return { x, y, i };
     });
     const line = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const area = `${pts[0]!.x.toFixed(1)},${H - 22} ${line} ${pts[pts.length - 1]!.x.toFixed(1)},${H - 22}`;
-    return { pts, line, area };
+    const baseY = NW_PAD_T + plotH;
+    const area = `${pts[0]!.x.toFixed(1)},${baseY} ${line} ${pts[pts.length - 1]!.x.toFixed(1)},${baseY}`;
+    const yTicks = [0, 0.5, 1].map((frac) => ({
+      y: NW_PAD_T + plotH * (1 - frac),
+      label: fmtCompactAxis(padMin + (padMax - padMin) * frac),
+    }));
+
+    const first = netWorthSeries[0]!.total;
+    const last = netWorthSeries[netWorthSeries.length - 1]!.total;
+    const diff = last - first;
+    const pct = Math.abs(first) > 1 ? Math.round((diff / Math.abs(first)) * 1000) / 10 : null;
+
+    return { pts, line, area, yTicks, delta: netWorthSeries.length >= 2 ? { diff, pct } : null };
   });
 
   let activeNwPoint = $derived(
@@ -452,10 +537,10 @@
 
   const BENCHMARKS: Array<{ id: AnalyticsBenchmarkUnit; label: string }> = [
     { id: 'nominal', label: 'Nominalne' },
-    { id: 'cpi', label: 'CPI GUS (dzis. PLN)' },
-    { id: 'wage', label: '% śr. pensji' },
+    { id: 'cpi', label: 'CPI GUS' },
+    { id: 'wage', label: '% pensji' },
     { id: 'gold', label: 'Złoto (g)' },
-    { id: 'btc', label: 'BTC (mBTC)' },
+    { id: 'btc', label: 'BTC' },
     { id: 'bigmac', label: 'Big Mac' },
   ];
 </script>
@@ -465,11 +550,16 @@
   <section class="neo-card controls-card">
     <div class="controls-top">
       <div class="quick-pills">
-        <button type="button" class="pill" onclick={() => setQuickDays(30)}>30D</button>
-        <button type="button" class="pill" onclick={() => setQuickDays(90)}>3M</button>
-        <button type="button" class="pill" onclick={() => setQuickDays(180)}>6M</button>
-        <button type="button" class="pill" onclick={() => setQuickDays(365)}>1R</button>
-        <button type="button" class="pill" onclick={() => setQuickDays(null)}>Wszystko</button>
+        {#each QUICK_RANGES as r (r.id)}
+          <button
+            type="button"
+            class="pill"
+            class:active={activeQuickId === r.id}
+            onclick={() => setQuickDays(r.days)}
+          >
+            {r.label}
+          </button>
+        {/each}
       </div>
       <div class="date-inputs">
         <input
@@ -491,6 +581,8 @@
           onchange={(e) => onSetGrouping((e.target as HTMLSelectElement).value as AnalyticsGrouping)}
         >
           <option value="auto">Auto</option>
+          <option value="day">Dzień</option>
+          <option value="week">Tydzień</option>
           <option value="month">Miesiąc</option>
           <option value="quarter">Kwartał</option>
           <option value="year">Rok</option>
@@ -499,7 +591,7 @@
     </div>
 
     <div class="bench-section">
-      <div class="bench-label">Siła nabywcza / jednostka ({presetLabel}):</div>
+      <div class="bench-label">Jednostka ({presetLabel}):</div>
       <div class="bench-pills">
         {#each BENCHMARKS as b (b.id)}
           <button
@@ -524,15 +616,15 @@
         <strong class="kpi-val mono neg">{fmtBench(cashflow.totalExpense)}</strong>
       </div>
       <div class="kpi kpi-sav">
-        <span class="kpi-lbl">Stopa oszczędności</span>
+        <span class="kpi-lbl">Oszczędności</span>
         <strong class="kpi-val mono" class:pos={savingsRate >= 0} class:neg={savingsRate < 0}>{savingsRate}%</strong>
       </div>
       <div class="kpi kpi-burn">
-        <span class="kpi-lbl">Śr. wydatek / okres</span>
+        <span class="kpi-lbl">Śr. / okres</span>
         <strong class="kpi-val mono">{fmtBench(avgPeriodExp)}</strong>
       </div>
       <div class="kpi kpi-runway">
-        <span class="kpi-lbl">Runway (rezerwa)</span>
+        <span class="kpi-lbl">Runway</span>
         <strong class="kpi-val mono accent">
           {runwayMonths !== null
             ? `${runwayMonths.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} mies.`
@@ -542,14 +634,24 @@
     </div>
   </section>
 
-  <!-- FULL-WIDTH: CATEGORY EVOLUTION OVER TIME (STACKED STREAM) -->
+  <!-- FULL-WIDTH: ADAPTIVE CATEGORY EVOLUTION (STACKED BARS / AREA) -->
   <section class="neo-card">
     <div class="card-head">
       <div>
         <h2>Ewolucja kategorii w czasie</h2>
-        <p class="card-sub">Jak zmienia się struktura wydatków w kolejnych okresach · kliknij kolumnę</p>
+        <p class="card-sub">
+          {evolution.periods.length} pkt · {GROUPING_DESC[evolution.resolvedGrouping] || evolution.resolvedGrouping} · kliknij słupek, aby podejrzeć rozkład
+        </p>
       </div>
       <div class="head-toggles">
+        <div class="seg-group">
+          <button type="button" class="seg-btn" class:active={evoChartType === 'bars'} onclick={() => (evoChartType = 'bars')}>
+            Słupki
+          </button>
+          <button type="button" class="seg-btn" class:active={evoChartType === 'area'} onclick={() => (evoChartType = 'area')}>
+            Obszar
+          </button>
+        </div>
         <div class="seg-group">
           <button type="button" class="seg-btn" class:active={evoMode === 'group'} onclick={() => (evoMode = 'group')}>
             Grupy
@@ -563,7 +665,7 @@
             Kwoty
           </button>
           <button type="button" class="seg-btn" class:active={evoScale === 'pct'} onclick={() => (evoScale = 'pct')}>
-            Udział %
+            %
           </button>
         </div>
       </div>
@@ -587,17 +689,44 @@
       </div>
 
       <svg class="wide-svg" viewBox="0 0 {EVO_W} {EVO_H}" role="img" aria-label="Ewolucja kategorii w czasie">
-        <!-- horizontal gridlines -->
-        {#each [0.25, 0.5, 0.75, 1] as frac}
-          {@const gy = EVO_PAD_T + (EVO_H - EVO_PAD_T - EVO_PAD_B) * (1 - frac)}
-          <line x1={EVO_PAD_L} y1={gy} x2={EVO_W - EVO_PAD_R} y2={gy} stroke="var(--border-subtle)" stroke-dasharray="3 3" />
+        <!-- Y-axis gridlines & labels -->
+        {#each evoGeometry.yTicks as tick (tick.label + tick.y)}
+          <line x1={EVO_PAD_L} y1={tick.y} x2={EVO_W - EVO_PAD_R} y2={tick.y} stroke="var(--border-subtle)" stroke-dasharray="2 3" />
+          <text x={EVO_PAD_L - 6} y={tick.y + 3.5} text-anchor="end" font-size="9.5" fill="var(--text-muted)" class="mono">
+            {tick.label}
+          </text>
         {/each}
 
-        {#each evoGeometry.layers as layer (layer.name)}
-          <path d={layer.path} fill={layer.color} fill-opacity="0.82" stroke="var(--bg-surface)" stroke-width="1" />
-        {/each}
+        {#if evoChartType === 'bars'}
+          {#each evoGeometry.bars as bar (bar.i)}
+            {@const isSel = activeEvoPeriod?.key === evolution.periods[bar.i]?.key}
+            {#if isSel}
+              <rect
+                x={evoGeometry.xs[bar.i]! - evoGeometry.colW / 2}
+                y={EVO_PAD_T}
+                width={evoGeometry.colW}
+                height={EVO_H - EVO_PAD_T - EVO_PAD_B}
+                fill="var(--accent-primary-bg)"
+              />
+            {/if}
+            {#each bar.segments as seg (seg.name)}
+              <rect
+                x={bar.x}
+                y={seg.y}
+                width={bar.w}
+                height={Math.max(1, seg.h - 0.6)}
+                fill={seg.color}
+                opacity={isSel ? 1 : 0.88}
+              />
+            {/each}
+          {/each}
+        {:else}
+          {#each evoGeometry.layers as layer (layer.name)}
+            <path d={layer.path} fill={layer.color} fill-opacity="0.82" stroke="var(--bg-surface)" stroke-width="0.9" />
+          {/each}
+        {/if}
 
-        <!-- Interactive vertical slices -->
+        <!-- Interactive vertical hit targets & X-axis labels -->
         {#each evolution.periods as p, i (p.key)}
           {@const x = evoGeometry.xs[i]!}
           {@const isSel = activeEvoPeriod?.key === p.key}
@@ -613,13 +742,13 @@
             }}
           >
             <rect
-              x={x - Math.max(8, (EVO_W / evolution.periods.length) / 2)}
+              x={x - evoGeometry.colW / 2}
               y={EVO_PAD_T}
-              width={Math.max(16, EVO_W / evolution.periods.length)}
+              width={evoGeometry.colW}
               height={EVO_H - EVO_PAD_T - EVO_PAD_B}
               fill="transparent"
             />
-            {#if isSel}
+            {#if evoChartType === 'area' && isSel}
               <line
                 x1={x}
                 y1={EVO_PAD_T}
@@ -631,7 +760,7 @@
               />
             {/if}
             {#if showLbl}
-              <text x={x} y={EVO_H - 6} text-anchor="middle" font-size="10" fill="var(--text-muted)">
+              <text x={x} y={EVO_H - 6} text-anchor="middle" font-size="9.5" fill={isSel ? 'var(--text-primary)' : 'var(--text-muted)'} font-weight={isSel ? '700' : '400'}>
                 {p.label}
               </text>
             {/if}
@@ -645,18 +774,22 @@
             <strong>{activeEvoPeriod.label}</strong>
             <span>Razem: <strong>{fmtBench(activeEvoPeriod.total, activeEvoPeriod.key.slice(0, 7))}</strong></span>
           </div>
-          <div class="evo-pop-items">
-            {#each evolution.categories as cat (cat.name)}
-              {@const val = activeEvoPeriod.values[cat.name] || 0}
-              {@const pct = activeEvoPeriod.total > 0 ? Math.round((val / activeEvoPeriod.total) * 100) : 0}
-              {#if val > 0}
-                <span class="evo-chip">
-                  <span class="dot" style="background:{cat.color};"></span>
-                  {cat.name}: <strong>{formatMoney(val, baseCurrency)}</strong> ({pct}%)
-                </span>
-              {/if}
-            {/each}
-          </div>
+          {#if activeEvoPeriod.total <= 0}
+            <div class="sub-split">Brak wydatków w tym okresie.</div>
+          {:else}
+            <div class="evo-pop-items">
+              {#each evolution.categories as cat (cat.name)}
+                {@const val = activeEvoPeriod.values[cat.name] || 0}
+                {@const pct = activeEvoPeriod.total > 0 ? Math.round((val / activeEvoPeriod.total) * 100) : 0}
+                {#if val > 0}
+                  <span class="evo-chip">
+                    <span class="dot" style="background:{cat.color};"></span>
+                    {cat.name}: <strong>{formatMoney(val, baseCurrency)}</strong> ({pct}%)
+                  </span>
+                {/if}
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
     {/if}
@@ -667,7 +800,7 @@
     <div class="card-head">
       <div>
         <h2>Przepływ pieniędzy (Sankey)</h2>
-        <p class="card-sub">Skąd napływają środki i dokąd trafiają · kliknij kategorię, aby otworzyć księgę</p>
+        <p class="card-sub">Źródła wpływów → budżet → grupy wydatków i oszczędności</p>
       </div>
       {#if sankey.totalFlow > 0}
         <span class="mono sankey-summary" class:pos={sankey.netSavings >= 0} class:neg={sankey.netSavings < 0}>
@@ -681,12 +814,11 @@
     {:else}
       <div class="sankey-wrap">
         <svg class="sankey-svg" viewBox="0 0 {SK_W} {SK_H}" role="img" aria-label="Diagram przepływu pieniędzy Sankey">
-          <!-- Ribbons -->
           {#each sankeyLayout.linksLeft as l (l.key)}
             <path
               d={l.path}
               fill={l.node.color}
-              fill-opacity={hoveredSankey && hoveredSankey !== l.key ? 0.16 : 0.42}
+              fill-opacity={hoveredSankey && hoveredSankey !== l.key ? 0.16 : 0.44}
               role="button"
               tabindex="0"
               class="nw-pt"
@@ -702,7 +834,7 @@
             <path
               d={r.path}
               fill={r.node.color}
-              fill-opacity={hoveredSankey && hoveredSankey !== r.key ? 0.16 : 0.42}
+              fill-opacity={hoveredSankey && hoveredSankey !== r.key ? 0.16 : 0.44}
               role="button"
               tabindex="0"
               class="nw-pt"
@@ -715,7 +847,6 @@
             />
           {/each}
 
-          <!-- Center Budget Bar -->
           <rect
             x={sankeyLayout.centerX}
             y={sankeyLayout.centerY}
@@ -725,7 +856,7 @@
           />
           <text
             x={sankeyLayout.centerX + sankeyLayout.centerW / 2}
-            y={sankeyLayout.centerY - 4}
+            y={sankeyLayout.centerY - 5}
             text-anchor="middle"
             font-size="10"
             font-weight="700"
@@ -734,31 +865,16 @@
             BUDŻET · {formatMoney(sankey.totalFlow, baseCurrency)}
           </text>
 
-          <!-- Left Nodes (Income Sources) -->
           {#each sankeyLayout.left as n (n.name)}
             <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
-            <text
-              x={n.x - 6}
-              y={n.y + n.h / 2 - 2}
-              text-anchor="end"
-              font-size="10.5"
-              font-weight="700"
-              fill="var(--text-primary)"
-            >
+            <text x={n.x - 6} y={n.y + n.h / 2 - 2} text-anchor="end" font-size="10.5" font-weight="700" fill="var(--text-primary)">
               {n.name.slice(0, 18)}
             </text>
-            <text
-              x={n.x - 6}
-              y={n.y + n.h / 2 + 10}
-              text-anchor="end"
-              font-size="9.5"
-              fill="var(--text-muted)"
-            >
+            <text x={n.x - 6} y={n.y + n.h / 2 + 10} text-anchor="end" font-size="9.5" fill="var(--text-muted)">
               {n.share}% · {formatMoney(n.amount, baseCurrency)}
             </text>
           {/each}
 
-          <!-- Right Nodes (Expenses + Net Savings) -->
           {#each sankeyLayout.right as n (n.name)}
             <rect x={n.x} y={n.y} width="12" height={n.h} fill={n.color} />
             <text
@@ -771,13 +887,7 @@
             >
               {n.name.slice(0, 18)}
             </text>
-            <text
-              x={n.x + 18}
-              y={n.y + n.h / 2 + 10}
-              text-anchor="start"
-              font-size="9.5"
-              fill="var(--text-muted)"
-            >
+            <text x={n.x + 18} y={n.y + n.h / 2 + 10} text-anchor="start" font-size="9.5" fill="var(--text-muted)">
               {n.share}% · {formatMoney(n.amount, baseCurrency)}
             </text>
           {/each}
@@ -792,7 +902,7 @@
       <div class="card-head">
         <div>
           <h2>Wykres kołowy kategorii</h2>
-          <p class="card-sub">Najedź / tapnij wycinek lub kliknij kategorię w tabeli</p>
+          <p class="card-sub">Najedź / tapnij wycinek lub kliknij kategorię</p>
         </div>
         <div class="seg-group">
           <button type="button" class="seg-btn" class:active={donutMode === 'group'} onclick={() => { donutMode = 'group'; selectedDonutIdx = null; }}>
@@ -889,20 +999,34 @@
       <div class="card-head">
         <div>
           <h2>Majątek netto w czasie</h2>
-          <p class="card-sub">Historyczne kursy walut · z uwzględnieniem kont zamkniętych</p>
+          <p class="card-sub">{netWorthSeries.length} pkt · historyczne kursy FX + konta zamknięte</p>
         </div>
+        {#if nwGeometry.delta}
+          <span class="mono delta-badge" class:pos={nwGeometry.delta.diff >= 0} class:neg={nwGeometry.delta.diff < 0}>
+            {nwGeometry.delta.diff >= 0 ? '+' : ''}{formatMoney(nwGeometry.delta.diff, baseCurrency)}
+            {#if nwGeometry.delta.pct !== null}
+              ({nwGeometry.delta.pct >= 0 ? '+' : ''}{nwGeometry.delta.pct}%)
+            {/if}
+          </span>
+        {/if}
       </div>
 
       {#if netWorthSeries.length === 0}
         <p class="empty-msg">Brak danych w wybranym zakresie.</p>
       {:else}
-        <svg class="nw-svg" viewBox="0 0 {W} {H}" role="img" aria-label="Wykres majątku netto">
+        <svg class="nw-svg" viewBox="0 0 {NW_W} {NW_H}" role="img" aria-label="Wykres majątku netto">
           <defs>
             <linearGradient id="vtNwFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.28" />
+              <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.26" />
               <stop offset="100%" stop-color="var(--accent-primary)" stop-opacity="0.02" />
             </linearGradient>
           </defs>
+          {#each nwGeometry.yTicks as tick (tick.label + tick.y)}
+            <line x1={NW_PAD_L} y1={tick.y} x2={NW_W - NW_PAD_R} y2={tick.y} stroke="var(--border-subtle)" stroke-dasharray="2 3" />
+            <text x={NW_PAD_L - 6} y={tick.y + 3.5} text-anchor="end" font-size="9.5" fill="var(--text-muted)" class="mono">
+              {tick.label}
+            </text>
+          {/each}
           <polygon points={nwGeometry.area} fill="url(#vtNwFill)" />
           <polyline
             points={nwGeometry.line}
@@ -924,17 +1048,20 @@
               }}
             >
               <circle cx={p.x} cy={p.y} r="10" fill="transparent" />
+              {#if isSelected}
+                <line x1={p.x} y1={NW_PAD_T} x2={p.x} y2={NW_H - NW_PAD_B} stroke="var(--border-strong)" stroke-dasharray="2 2" />
+              {/if}
               <rect
-                x={p.x - (isSelected ? 4 : 2.5)}
-                y={p.y - (isSelected ? 4 : 2.5)}
-                width={isSelected ? 8 : 5}
-                height={isSelected ? 8 : 5}
+                x={p.x - (isSelected ? 3.5 : 2)}
+                y={p.y - (isSelected ? 3.5 : 2)}
+                width={isSelected ? 7 : 4}
+                height={isSelected ? 7 : 4}
                 fill={isSelected ? 'var(--accent-primary)' : 'var(--bg-surface)'}
                 stroke="var(--accent-primary)"
-                stroke-width="1.8"
+                stroke-width="1.6"
               />
               {#if showLabel}
-                <text x={p.x} y={H - 5} text-anchor="middle" font-size="10" fill="var(--text-muted)">
+                <text x={p.x} y={NW_H - 5} text-anchor="middle" font-size="9.5" fill="var(--text-muted)">
                   {netWorthSeries[p.i]!.label}
                 </text>
               {/if}
@@ -945,11 +1072,11 @@
         {#if activeNwPoint}
           <div class="touch-popover mono">
             <span><strong>{activeNwPoint.label}</strong></span>
-            <span>Razem: <strong>{fmtBench(activeNwPoint.total, `${activeNwPoint.month}-28`)}</strong></span>
+            <span>Razem: <strong>{fmtBench(activeNwPoint.total, activeNwPoint.month.length === 7 ? `${activeNwPoint.month}-28` : activeNwPoint.month)}</strong></span>
             <span class="sub-split">
-              Fiat: {fmtBench(activeNwPoint.fiat, `${activeNwPoint.month}-28`)}
+              Fiat: {fmtBench(activeNwPoint.fiat, activeNwPoint.month.length === 7 ? `${activeNwPoint.month}-28` : activeNwPoint.month)}
               {#if Math.abs(activeNwPoint.crypto) > 0.01}
-                · Krypto: {fmtBench(activeNwPoint.crypto, `${activeNwPoint.month}-28`)}
+                · Krypto: {fmtBench(activeNwPoint.crypto, activeNwPoint.month.length === 7 ? `${activeNwPoint.month}-28` : activeNwPoint.month)}
               {/if}
             </span>
           </div>
@@ -962,7 +1089,11 @@
       <div class="card-head">
         <div>
           <h2>Cashflow (Przychody vs Wydatki)</h2>
-          <p class="card-sub">Tapnij dowolny okres, aby zobaczyć liczby</p>
+          <p class="card-sub">{cashflow.periods.length} pkt · {GROUPING_DESC[cashflow.grouping] || cashflow.grouping}</p>
+        </div>
+        <div class="inline-legend">
+          <span><span class="dot" style="background:var(--income);"></span> Przychody</span>
+          <span><span class="dot" style="background:var(--expense);"></span> Wydatki</span>
         </div>
       </div>
 
@@ -973,8 +1104,9 @@
           <div class="bars-row">
             {#each cashflow.periods as period, i (period.key)}
               {@const isSel = activeCashPeriod?.key === period.key}
-              {@const incPct = cashflow.maxValue > 0 ? Math.max(period.income > 0 ? 4 : 0, Math.round((period.income / cashflow.maxValue) * 100)) : 0}
-              {@const expPct = cashflow.maxValue > 0 ? Math.max(period.expense > 0 ? 4 : 0, Math.round((period.expense / cashflow.maxValue) * 100)) : 0}
+              {@const incPct = cashflow.maxValue > 0 ? Math.max(period.income > 0 ? 3 : 0, Math.round((period.income / cashflow.maxValue) * 100)) : 0}
+              {@const expPct = cashflow.maxValue > 0 ? Math.max(period.expense > 0 ? 3 : 0, Math.round((period.expense / cashflow.maxValue) * 100)) : 0}
+              {@const stepLbl = Math.max(1, Math.ceil(cashflow.periods.length / 8))}
               <button
                 type="button"
                 class="bar-col"
@@ -985,7 +1117,7 @@
                   <span class="bar-item inc" style="height:{incPct}%"></span>
                   <span class="bar-item exp" style="height:{expPct}%"></span>
                 </div>
-                <span class="bar-lbl">{period.label.split(' ')[0]}</span>
+                <span class="bar-lbl">{i === 0 || i === cashflow.periods.length - 1 || i % stepLbl === 0 ? period.label.split(' ')[0] : ''}</span>
               </button>
             {/each}
           </div>
@@ -1006,7 +1138,7 @@
       <div class="card-head">
         <div>
           <h2>Stopa oszczędności w czasie</h2>
-          <p class="card-sub">Procent przychodów zostający na plusie (lub deficyt poniżej 0%)</p>
+          <p class="card-sub">Nadwyżka nad linią 0% / deficyt poniżej 0%</p>
         </div>
       </div>
 
@@ -1018,7 +1150,8 @@
             <div class="sav-zero-line"></div>
             {#each savingsPeriods as sp, i (sp.key)}
               {@const isSel = activeSavPeriod?.key === sp.key}
-              {@const h = Math.max(4, Math.round(Math.abs(sp.rate) / 2))}
+              {@const h = sp.income === 0 && sp.expense === 0 ? 0 : Math.max(4, Math.round(Math.abs(sp.rate)))}
+              {@const stepLbl = Math.max(1, Math.ceil(savingsPeriods.length / 8))}
               <button
                 type="button"
                 class="sav-col"
@@ -1026,7 +1159,7 @@
                 onclick={() => (selectedSavIdx = i)}
               >
                 <div class="sav-half top">
-                  {#if sp.rate >= 0}
+                  {#if sp.rate > 0}
                     <span class="sav-bar inc" style="height:{h}%"></span>
                   {/if}
                 </div>
@@ -1035,7 +1168,7 @@
                     <span class="sav-bar exp" style="height:{h}%"></span>
                   {/if}
                 </div>
-                <span class="bar-lbl">{sp.label.split(' ')[0]}</span>
+                <span class="bar-lbl">{i === 0 || i === savingsPeriods.length - 1 || i % stepLbl === 0 ? sp.label.split(' ')[0] : ''}</span>
               </button>
             {/each}
           </div>
@@ -1055,14 +1188,106 @@
       {/if}
     </section>
 
-    <!-- 5. WEEKDAY SPENDING RHYTHM -->
+    <!-- 5. SPENDING INTENSITY HEATMAP (ZERO-SPEND DAYS & STREAK) -->
+    <section class="neo-card">
+      <div class="card-head">
+        <div>
+          <h2>Kalendarz intensywności wydatków</h2>
+          <p class="card-sub">
+            Dni bez wydatków: <strong class="pos">{heatmap.zeroSpendPct}%</strong> ({heatmap.zeroSpendDays}/{heatmap.totalDays}) · seria: <strong>{heatmap.longestZeroStreak} dni</strong> · śr. {formatMoney(heatmap.avgDailySpend, baseCurrency)}/dz.
+          </p>
+        </div>
+      </div>
+
+      <div class="hm-wrap">
+        <div class="hm-days">
+          <span>Pn</span><span>Wt</span><span>Śr</span><span>Cz</span><span>Pt</span><span>Sb</span><span>Nd</span>
+        </div>
+        <div class="hm-grid">
+          {#each heatmap.weeks as wk, wi (wi)}
+            <div class="hm-col">
+              {#each wk as cell, di (di)}
+                {#if cell}
+                  <button
+                    type="button"
+                    class="hm-cell lv-{cell.level}"
+                    class:sel={selectedHeatDay?.date === cell.date}
+                    title="{cell.date}: {formatMoney(cell.amount, baseCurrency)} ({cell.count} tx)"
+                    onclick={() => (selectedHeatDay = cell)}
+                  ></button>
+                {:else}
+                  <span class="hm-cell empty"></span>
+                {/if}
+              {/each}
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="hm-footer mono">
+        {#if selectedHeatDay}
+          <span>
+            <strong>{selectedHeatDay.date}</strong> ·
+            {#if selectedHeatDay.amount > 0}
+              <strong class="neg">−{formatMoney(selectedHeatDay.amount, baseCurrency)}</strong> ({selectedHeatDay.count} tx)
+            {:else}
+              <strong class="pos">0,00 {baseCurrency} (dzień bez wydatków)</strong>
+            {/if}
+          </span>
+        {:else}
+          <span class="sub-split">Tapnij kwadracik, aby sprawdzić wydatki danego dnia</span>
+        {/if}
+        <span class="hm-scale">
+          <span>0</span>
+          <i class="hm-cell lv-0"></i>
+          <i class="hm-cell lv-1"></i>
+          <i class="hm-cell lv-2"></i>
+          <i class="hm-cell lv-3"></i>
+          <i class="hm-cell lv-4"></i>
+          <span>max</span>
+        </span>
+      </div>
+    </section>
+
+    <!-- 6. SEASONALITY (JAN–DEC) & PARETO CONCENTRATION -->
+    <section class="neo-card">
+      <div class="card-head">
+        <div>
+          <h2>Sezonowość roczna i efekt Pareto</h2>
+          <p class="card-sub">
+            {#if seasonality.peakMonth && seasonality.lowMonth}
+              Najdrożej: <strong>{seasonality.peakMonth}</strong> · najtaniej: <strong>{seasonality.lowMonth}</strong> · Top 10% transakcji = <strong class="accent">{seasonality.paretoTop10Share}%</strong> wydatków
+            {:else}
+              Średnie wydatki w poszczególnych miesiącach roku
+            {/if}
+          </p>
+        </div>
+      </div>
+
+      <div class="season-grid">
+        {#each seasonality.months as m (m.monthIndex)}
+          {@const hPct = m.avgSpend > 0 ? Math.max(6, Math.round((m.avgSpend / maxSeasonAvg) * 100)) : 0}
+          {@const isPeak = seasonality.peakMonth === m.label && m.avgSpend > 0}
+          {@const isLow = seasonality.lowMonth === m.label && m.avgSpend > 0}
+          <div class="wk-col" title="{m.label}: śr. {formatMoney(m.avgSpend, baseCurrency)} ({m.yearsCount} lat)">
+            <span class="wk-pct mono">{m.avgSpend > 0 ? fmtCompactAxis(m.avgSpend) : ''}</span>
+            <div class="wk-track">
+              <div class="wk-bar" class:peak={isPeak} class:low={isLow} style="height:{hPct}%"></div>
+            </div>
+            <strong class="wk-lbl">{m.label}</strong>
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <!-- 7. WEEKDAY SPENDING RHYTHM -->
     <section class="neo-card">
       <div class="card-head">
         <div>
           <h2>Rytm wydatków — dni tygodnia</h2>
           <p class="card-sub">
             {#if peakWeekday && peakWeekday.total > 0}
-              Najdroższy dzień: <strong>{peakWeekday.label}</strong> ({peakWeekday.share}% · śr. {formatMoney(peakWeekday.avg, baseCurrency)}/tx)
+              Szczyt: <strong>{peakWeekday.label}</strong> ({peakWeekday.share}% · śr. {formatMoney(peakWeekday.avg, baseCurrency)}/tx)
             {:else}
               Rozkład wydatków od poniedziałku do niedzieli
             {/if}
@@ -1086,7 +1311,7 @@
       </div>
     </section>
 
-    <!-- 6. CURRENCY & ASSET ALLOCATION -->
+    <!-- 8. CURRENCY & ASSET ALLOCATION -->
     <section class="neo-card">
       <div class="card-head">
         <div>
@@ -1119,7 +1344,7 @@
       {/if}
     </section>
 
-    <!-- 7. TOP PAYEES -->
+    <!-- 9. TOP PAYEES -->
     <section class="neo-card">
       <div class="card-head">
         <div>
@@ -1148,12 +1373,12 @@
       {/if}
     </section>
 
-    <!-- 8. LARGEST SINGLE EXPENSES -->
+    <!-- 10. LARGEST SINGLE EXPENSES -->
     <section class="neo-card">
       <div class="card-head">
         <div>
           <h2>Największe pojedyncze wydatki</h2>
-          <p class="card-sub">Top 8 operacji w wybranym okresie · kliknij, aby wyszukać</p>
+          <p class="card-sub">Top 8 operacji w wybranym okresie</p>
         </div>
       </div>
 
@@ -1177,7 +1402,7 @@
       {/if}
     </section>
 
-    <!-- 9. RECURRING EXPENSES -->
+    <!-- 11. RECURRING EXPENSES -->
     <section class="neo-card span-2">
       <div class="card-head">
         <div>
@@ -1194,7 +1419,7 @@
       {:else}
         <div class="recurring-grid">
           {#each recurring as r (r.payee)}
-            <button type="button" class="simple-row rec-card" onclick={() => onDrillPayee(r.payee)}>
+            <button type="button" class="simple-row" onclick={() => onDrillPayee(r.payee)}>
               <div class="simple-left">
                 <div class="simple-info">
                   <div class="simple-name">{r.payee}</div>
@@ -1214,9 +1439,9 @@
   .an-root {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 16px;
-    max-width: 1280px;
+    gap: 12px;
+    padding: 14px;
+    max-width: 1320px;
     margin: 0 auto;
     width: 100%;
   }
@@ -1225,7 +1450,7 @@
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 0;
-    padding: 16px 18px;
+    padding: 14px 16px;
     box-shadow: none;
     min-width: 0;
   }
@@ -1233,7 +1458,7 @@
   .controls-card {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     border-top: 3px solid var(--accent-primary);
   }
 
@@ -1242,18 +1467,18 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
   }
 
   .quick-pills,
   .bench-pills {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
   }
 
   .pill {
-    padding: 5px 10px;
+    padding: 4px 9px;
     border-radius: 0;
     border: 1px solid var(--border-subtle);
     font-size: 11.5px;
@@ -1277,24 +1502,25 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
   .date-inputs input,
   .date-inputs select {
-    padding: 5px 8px;
+    padding: 4px 7px;
     border-radius: 0;
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
-    font-size: 12px;
+    font-size: 11.5px;
   }
 
   .bench-section {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
   }
   .bench-label {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -1311,10 +1537,10 @@
     border: 1px solid var(--border-subtle);
     border-top: 2px solid var(--border-strong);
     border-radius: 0;
-    padding: 10px 12px;
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
   }
   .kpi-inc { border-top-color: var(--income); }
@@ -1330,7 +1556,7 @@
     font-weight: 700;
   }
   .kpi-val {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1341,7 +1567,7 @@
   .an-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    gap: 12px;
   }
   .span-2 {
     grid-column: span 2;
@@ -1351,27 +1577,42 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 12px;
-    padding-bottom: 8px;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 7px;
     border-bottom: 1px solid var(--border-subtle);
     flex-wrap: wrap;
   }
   .card-head h2 {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
   .card-sub {
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--text-muted);
     margin-top: 2px;
+  }
+  .delta-badge {
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    white-space: nowrap;
+  }
+  .inline-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--text-muted);
   }
 
   .head-toggles {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
   }
   .seg-group {
@@ -1380,7 +1621,7 @@
     background: var(--bg-elevated);
   }
   .seg-btn {
-    padding: 4px 9px;
+    padding: 3px 8px;
     font-size: 11px;
     font-weight: 700;
     color: var(--text-secondary);
@@ -1393,17 +1634,17 @@
   .legend-strip {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
+    gap: 5px;
+    margin-bottom: 8px;
   }
   .legend-item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
+    gap: 5px;
+    padding: 3px 7px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-elevated);
-    font-size: 11.5px;
+    font-size: 11px;
   }
   .legend-item:hover {
     border-color: var(--accent-primary);
@@ -1412,7 +1653,7 @@
 
   .wide-svg {
     width: 100%;
-    height: 210px;
+    height: 215px;
     display: block;
     overflow: visible;
   }
@@ -1424,14 +1665,14 @@
     display: flex;
     justify-content: space-between;
     gap: 10px;
-    padding-bottom: 6px;
+    padding-bottom: 5px;
     border-bottom: 1px solid var(--border-subtle);
   }
   .evo-pop-items {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 14px;
-    font-size: 11.5px;
+    gap: 6px 12px;
+    font-size: 11px;
   }
   .evo-chip {
     display: inline-flex;
@@ -1441,7 +1682,7 @@
 
   /* Sankey */
   .sankey-summary {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
   }
   .sankey-wrap {
@@ -1449,22 +1690,22 @@
   }
   .sankey-svg {
     width: 100%;
-    min-width: 560px;
-    height: 260px;
+    min-width: 540px;
+    height: 255px;
     display: block;
   }
 
   /* Donut */
   .donut-layout {
     display: grid;
-    grid-template-columns: 190px minmax(0, 1fr);
-    gap: 16px;
+    grid-template-columns: 184px minmax(0, 1fr);
+    gap: 14px;
     align-items: center;
   }
   .donut-box {
     position: relative;
-    width: 180px;
-    height: 180px;
+    width: 176px;
+    height: 176px;
     margin: 0 auto;
   }
   .donut-svg {
@@ -1493,7 +1734,7 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-muted);
-    max-width: 110px;
+    max-width: 108px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1510,7 +1751,7 @@
 
   .nw-svg {
     width: 100%;
-    height: 160px;
+    height: 175px;
     display: block;
     overflow: visible;
   }
@@ -1519,41 +1760,41 @@
   }
 
   .touch-popover {
-    margin-top: 10px;
-    padding: 8px 10px;
+    margin-top: 8px;
+    padding: 7px 9px;
     border-radius: 0;
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
-    font-size: 12px;
+    font-size: 11.5px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
   .sub-split {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 10.5px;
   }
 
   .bars-scroll {
     overflow-x: auto;
-    padding-bottom: 4px;
+    padding-bottom: 2px;
   }
   .bars-row {
     display: flex;
     align-items: flex-end;
-    gap: 6px;
+    gap: 3px;
     height: 155px;
     min-width: 100%;
   }
   .bar-col {
-    flex: 1 0 34px;
+    flex: 1 0 18px;
     height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 4px 2px;
+    padding: 3px 1px;
     border-radius: 0;
   }
   .bar-col:hover,
@@ -1566,20 +1807,21 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    gap: 2px;
+    gap: 1px;
   }
   .bar-item {
-    width: 42%;
-    max-width: 16px;
+    width: 44%;
+    max-width: 14px;
     border-radius: 0;
     transition: height 0.2s ease;
   }
   .bar-item.inc { background: var(--income); }
   .bar-item.exp { background: var(--expense); }
   .bar-lbl {
-    font-size: 10px;
+    font-size: 9.5px;
     color: var(--text-muted);
-    margin-top: 5px;
+    margin-top: 4px;
+    height: 12px;
   }
 
   /* Savings Rate chart */
@@ -1587,7 +1829,7 @@
     position: relative;
     display: flex;
     align-items: stretch;
-    gap: 5px;
+    gap: 3px;
     height: 155px;
     min-width: 100%;
   }
@@ -1595,16 +1837,16 @@
     position: absolute;
     left: 0;
     right: 0;
-    top: calc(50% - 9px);
+    top: calc(50% - 8px);
     border-top: 1px dashed var(--border-strong);
     pointer-events: none;
   }
   .sav-col {
-    flex: 1 0 30px;
+    flex: 1 0 18px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 2px;
+    padding: 2px 1px;
   }
   .sav-col:hover,
   .sav-col.active {
@@ -1619,18 +1861,90 @@
   .sav-half.top { align-items: flex-end; }
   .sav-half.bot { align-items: flex-start; }
   .sav-bar {
-    width: 58%;
-    max-width: 18px;
+    width: 62%;
+    max-width: 16px;
   }
   .sav-bar.inc { background: var(--income); }
   .sav-bar.exp { background: var(--expense); }
 
-  /* Weekday chart */
+  /* Spending Heatmap */
+  .hm-wrap {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .hm-days {
+    display: grid;
+    grid-template-rows: repeat(7, 14px);
+    gap: 3px;
+    font-size: 9.5px;
+    color: var(--text-muted);
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .hm-grid {
+    display: flex;
+    gap: 3px;
+    flex: 1;
+  }
+  .hm-col {
+    display: grid;
+    grid-template-rows: repeat(7, 14px);
+    gap: 3px;
+  }
+  .hm-cell {
+    width: 14px;
+    height: 14px;
+    display: inline-block;
+    border: 1px solid var(--border-subtle);
+  }
+  .hm-cell.empty {
+    background: transparent;
+    border-color: transparent;
+  }
+  .hm-cell.lv-0 { background: var(--bg-elevated); }
+  .hm-cell.lv-1 { background: rgba(29, 78, 216, 0.25); border-color: rgba(29, 78, 216, 0.35); }
+  .hm-cell.lv-2 { background: rgba(13, 148, 136, 0.55); border-color: rgba(13, 148, 136, 0.65); }
+  .hm-cell.lv-3 { background: rgba(217, 119, 6, 0.72); border-color: rgba(217, 119, 6, 0.85); }
+  .hm-cell.lv-4 { background: var(--expense); border-color: var(--expense); }
+  .hm-cell.sel { outline: 2px solid var(--text-primary); outline-offset: -1px; }
+  .hm-footer {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .hm-scale {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+  .hm-scale .hm-cell {
+    width: 10px;
+    height: 10px;
+  }
+
+  /* Seasonality & Weekday charts */
+  .season-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 4px;
+    height: 165px;
+    align-items: end;
+  }
   .wk-grid {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 8px;
-    height: 170px;
+    gap: 6px;
+    height: 165px;
     align-items: end;
   }
   .wk-col {
@@ -1638,16 +1952,17 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
   }
   .wk-pct {
-    font-size: 10px;
+    font-size: 9.5px;
     color: var(--text-muted);
+    height: 13px;
   }
   .wk-track {
     flex: 1;
     width: 100%;
-    max-width: 32px;
+    max-width: 30px;
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     display: flex;
@@ -1656,30 +1971,34 @@
   .wk-bar {
     width: 100%;
     background: var(--accent-primary);
-    opacity: 0.72;
+    opacity: 0.78;
     transition: height 0.2s ease;
   }
   .wk-bar.peak {
     background: var(--expense);
     opacity: 1;
   }
+  .wk-bar.low {
+    background: var(--income);
+    opacity: 1;
+  }
   .wk-lbl {
-    font-size: 11px;
+    font-size: 10.5px;
   }
   .wk-avg {
-    font-size: 10px;
+    font-size: 9.5px;
     color: var(--text-muted);
   }
 
   .cat-list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
   .cat-item {
     width: 100%;
     text-align: left;
-    padding: 5px 6px;
+    padding: 5px 5px;
     border-radius: 0;
   }
   .cat-item:hover,
@@ -1692,7 +2011,7 @@
     align-items: center;
     gap: 8px;
     font-size: 12px;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   .cat-name {
     display: flex;
@@ -1704,7 +2023,7 @@
     white-space: nowrap;
   }
   .pct {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
   }
   .cat-right {
@@ -1715,7 +2034,7 @@
     flex-shrink: 0;
   }
   .delta {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
   }
 
@@ -1744,7 +2063,7 @@
     overflow: hidden;
     display: flex;
     gap: 2px;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
   .alloc-grid {
     display: grid;
@@ -1756,11 +2075,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    padding: 7px 9px;
+    padding: 6px 8px;
     border-radius: 0;
     border: 1px solid var(--border-subtle);
     background: var(--bg-elevated);
-    font-size: 12px;
+    font-size: 11.5px;
   }
   .alloc-left {
     display: flex;
@@ -1776,7 +2095,7 @@
   .recurring-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 16px;
+    gap: 0 14px;
   }
   .simple-row {
     width: 100%;
@@ -1784,8 +2103,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 6px;
+    gap: 8px;
+    padding: 7px 4px;
     border-radius: 0;
     border-bottom: 1px solid var(--border-subtle);
   }
@@ -1795,7 +2114,7 @@
   .simple-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
     flex: 1;
   }
@@ -1811,13 +2130,13 @@
   }
   .simple-name {
     font-weight: 600;
-    font-size: 13px;
+    font-size: 12.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .simple-sub {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
     margin-top: 1px;
     white-space: nowrap;
@@ -1825,7 +2144,7 @@
     text-overflow: ellipsis;
   }
   .rec-total {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
     color: var(--accent-primary);
     white-space: nowrap;
@@ -1834,8 +2153,8 @@
   .neg { color: var(--expense); }
   .empty-msg {
     color: var(--text-muted);
-    font-size: 13px;
-    padding: 10px 0;
+    font-size: 12.5px;
+    padding: 8px 0;
   }
 
   @media (max-width: 980px) {
@@ -1857,17 +2176,35 @@
   }
   @media (max-width: 768px) {
     .an-root {
-      padding: 12px 12px 84px;
-      gap: 12px;
+      padding: 6px 6px 76px;
+      gap: 8px;
     }
     .neo-card {
-      padding: 14px;
+      padding: 10px 9px;
+    }
+    .card-head {
+      margin-bottom: 8px;
+      padding-bottom: 6px;
     }
     .kpi-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .kpi {
+      padding: 7px 8px;
     }
     .alloc-grid {
       grid-template-columns: 1fr;
+    }
+    .wide-svg {
+      height: 185px;
+    }
+    .season-grid {
+      gap: 2px;
+      height: 145px;
+    }
+    .season-grid .wk-pct {
+      font-size: 8px;
     }
   }
 </style>

@@ -5,8 +5,10 @@ import {
   buildCategoryEvolution,
   buildCurrencyAllocation,
   buildLargestExpenses,
+  buildMonthlySeasonality,
   buildMonthSpendingComparison,
   buildNetWorthSeries,
+  buildSpendingHeatmap,
   buildTopPayees,
   buildWeekdaySpending,
   detectRecurringExpenses,
@@ -65,9 +67,12 @@ describe('analytics engine', () => {
       '2026-02': { USD: 1, EUR: 1, PLN: 4.0 },
     };
     const series = buildNetWorthSeries(accounts, txs, ['closed', 'active'], 'PLN', historyRates, { PLN: 4, EUR: 1 }, '', '');
-    expect(series).toHaveLength(2);
-    expect(series[0]!.total).toBe(450); // 100 EUR * 4.5
-    expect(series[1]!.total).toBe(500); // closed account at 0, active at 500
+    // Span is 32 days (<= 45d), so adaptive Net Worth emits daily points
+    expect(series).toHaveLength(32);
+    expect(series[0]!.total).toBe(450); // 2026-01-10: 100 EUR * 4.5
+    const feb1 = series.find((p) => p.month === '2026-02-01');
+    expect(feb1?.total).toBe(400); // 2026-02-01: 100 EUR * 4.0 (historical FX)
+    expect(series[series.length - 1]!.total).toBe(500); // 2026-02-10: closed account at 0, active at 500
   });
 
   it('converts amounts to CPI, wage, gold, BTC, and Big Mac benchmarks', () => {
@@ -150,5 +155,22 @@ describe('analytics engine', () => {
 
     const top = buildLargestExpenses(txs, 'PLN', convert, 2);
     expect(top.map((t) => t.id)).toEqual(['e3', 'e2']);
+
+    // 30-day range resolves to 30 continuous daily buckets (even with empty days)
+    const evo30 = buildCategoryEvolution(txs, 'PLN', convert, 'auto', 'group', 6, 40, '2026-12-01', '2026-12-30');
+    expect(evo30.resolvedGrouping).toBe('day');
+    expect(evo30.periods).toHaveLength(30);
+
+    // Heatmap computes zero-spend days and streak
+    const hm = buildSpendingHeatmap(txs, 'PLN', convert, '2026-12-01', '2026-12-15', 18, '2026-12-15');
+    expect(hm.totalDays).toBe(15);
+    expect(hm.zeroSpendDays).toBe(13);
+    expect(hm.longestZeroStreak).toBe(6);
+
+    // Seasonality & Pareto concentration
+    const seas = buildMonthlySeasonality(txs, 'PLN', convert);
+    expect(seas.months).toHaveLength(12);
+    expect(seas.peakMonth).toBe('gru');
+    expect(seas.paretoTop10Share).toBeGreaterThan(50);
   });
 });

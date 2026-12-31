@@ -909,8 +909,11 @@
   }
   @media (max-width: 768px) {
     .sync-root {
-      padding: 12px 12px 96px;
-      gap: 12px;
+      padding: 6px 6px 76px;
+      gap: 8px;
+    }
+    .neo-card {
+      padding: 10px 10px;
     }
     .device-stats {
       grid-template-columns: 1fr;
