@@ -536,3 +536,354 @@ export function buildMonthSpendingComparison(
     deltaVsAvgPct,
   };
 }
+
+export const EDITORIAL_PALETTE = [
+  '#2563eb', // cobalt blue
+  '#059669', // emerald
+  '#d97706', // amber gold
+  '#0d9488', // teal
+  '#dc2626', // crimson
+  '#7c3aed', // royal violet
+  '#0284c7', // sky blue
+  '#ea580c', // warm orange
+  '#64748b', // slate (Other)
+];
+
+function topLevelCategory(categoryName: string): string {
+  if (!categoryName) return 'Bez kategorii';
+  const idx = categoryName.indexOf(':');
+  return idx > 0 ? categoryName.slice(0, idx) : categoryName;
+}
+
+function isIncomeRow(t: { amount: number; category?: string }): boolean {
+  if (t.amount <= 0) return false;
+  if (isTransferCategory(t.category)) return false;
+  const { categoryName } = parseCategoryAndProject(t.category);
+  if (categoryName.startsWith('Other:Clearing')) return false;
+  return true;
+}
+
+export interface CategoryEvolutionSeries {
+  categories: Array<{ name: string; color: string; total: number }>;
+  periods: Array<{
+    key: string;
+    label: string;
+    total: number;
+    values: Record<string, number>;
+  }>;
+  maxPeriodTotal: number;
+}
+
+/** Stacked evolution of top expense categories across time (month / quarter / year). */
+export function buildCategoryEvolution(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+  grouping: 'auto' | 'day' | 'week' | 'month' | 'quarter' | 'year' = 'auto',
+  mode: 'group' | 'detail' = 'group',
+  topN = 6,
+  maxPeriods = 30,
+): CategoryEvolutionSeries {
+  const expenses = transactions.filter((t) => isExpenseRow(t));
+  if (expenses.length === 0) {
+    return { categories: [], periods: [], maxPeriodTotal: 0 };
+  }
+
+  let minDate = expenses[0]!.date;
+  let maxDate = expenses[0]!.date;
+  for (const t of expenses) {
+    if (t.date < minDate) minDate = t.date;
+    if (t.date > maxDate) maxDate = t.date;
+  }
+
+  const spanDays = Math.max(
+    1,
+    Math.round((Date.parse(`${maxDate}T00:00:00Z`) - Date.parse(`${minDate}T00:00:00Z`)) / 86_400_000),
+  );
+  const resolved: 'month' | 'quarter' | 'year' =
+    grouping === 'year'
+      ? 'year'
+      : grouping === 'quarter'
+        ? 'quarter'
+        : grouping === 'month' || grouping === 'day' || grouping === 'week'
+          ? 'month'
+          : spanDays > 1100
+            ? 'year'
+            : spanDays > 420
+              ? 'quarter'
+              : 'month';
+
+  const bucketOf = (date: string): { key: string; label: string } => {
+    const y = date.slice(0, 4);
+    const m = Number(date.slice(5, 7));
+    if (resolved === 'year') return { key: y, label: y };
+    if (resolved === 'quarter') {
+      const q = Math.floor((m - 1) / 3) + 1;
+      return { key: `${y}-Q${q}`, label: `Q${q} '${y.slice(2)}` };
+    }
+    const ym = date.slice(0, 7);
+    return { key: ym, label: fmtMonthLabel(ym) };
+  };
+
+  // Totals per category to pick Top N
+  const catTotals = new Map<string, number>();
+  const periodMap = new Map<string, { label: string; raw: Map<string, number> }>();
+
+  for (const t of expenses) {
+    const rawCat = t.categoryName || 'Bez kategorii';
+    const cat = mode === 'group' ? topLevelCategory(rawCat) : rawCat;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    catTotals.set(cat, (catTotals.get(cat) || 0) + val);
+
+    const b = bucketOf(t.date);
+    let entry = periodMap.get(b.key);
+    if (!entry) {
+      entry = { label: b.label, raw: new Map() };
+      periodMap.set(b.key, entry);
+    }
+    entry.raw.set(cat, (entry.raw.get(cat) || 0) + val);
+  }
+
+  const sortedCats = [...catTotals.entries()].sort((a, b) => b[1] - a[1]);
+  const topNames = sortedCats.slice(0, topN).map(([name]) => name);
+  const topSet = new Set(topNames);
+  const hasOther = sortedCats.length > topN;
+
+  const categories = topNames.map((name, i) => ({
+    name,
+    color: EDITORIAL_PALETTE[i % (EDITORIAL_PALETTE.length - 1)]!,
+    total: roundCurrency(catTotals.get(name) || 0, baseCurrency),
+  }));
+  if (hasOther) {
+    const otherTotal = sortedCats.slice(topN).reduce((s, [, v]) => s + v, 0);
+    categories.push({
+      name: 'Inne',
+      color: EDITORIAL_PALETTE[EDITORIAL_PALETTE.length - 1]!,
+      total: roundCurrency(otherTotal, baseCurrency),
+    });
+  }
+
+  const sortedKeys = [...periodMap.keys()].sort();
+  const trimmedKeys = sortedKeys.length > maxPeriods ? sortedKeys.slice(sortedKeys.length - maxPeriods) : sortedKeys;
+
+  let maxPeriodTotal = 0;
+  const periods = trimmedKeys.map((key) => {
+    const entry = periodMap.get(key)!;
+    const values: Record<string, number> = {};
+    for (const c of categories) values[c.name] = 0;
+    let total = 0;
+    for (const [cat, val] of entry.raw) {
+      const target = topSet.has(cat) ? cat : 'Inne';
+      values[target] = (values[target] || 0) + val;
+      total += val;
+    }
+    for (const k of Object.keys(values)) values[k] = roundCurrency(values[k]!, baseCurrency);
+    total = roundCurrency(total, baseCurrency);
+    if (total > maxPeriodTotal) maxPeriodTotal = total;
+    return { key, label: entry.label, total, values };
+  });
+
+  return { categories, periods, maxPeriodTotal };
+}
+
+export interface SankeyNodeItem {
+  name: string;
+  drillCategory: string;
+  amount: number;
+  share: number;
+  color: string;
+  kind: 'income' | 'deficit' | 'expense' | 'savings';
+}
+
+export interface CashflowSankeyData {
+  totalFlow: number;
+  totalIncome: number;
+  totalExpense: number;
+  netSavings: number;
+  sources: SankeyNodeItem[];
+  targets: SankeyNodeItem[];
+}
+
+/** Builds balanced left->center->right cashflow Sankey data (Income sources -> Budget -> Expense groups + Savings). */
+export function buildCashflowSankey(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+): CashflowSankeyData {
+  const incMap = new Map<string, number>();
+  const expMap = new Map<string, number>();
+  let totalIncome = 0;
+  let totalExpense = 0;
+
+  for (const t of transactions) {
+    if (isIncomeRow(t)) {
+      const val = convert(t.amount, t.currency, baseCurrency);
+      const key = t.categoryName || 'Income:Other';
+      incMap.set(key, (incMap.get(key) || 0) + val);
+      totalIncome += val;
+    } else if (isExpenseRow(t)) {
+      const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+      const key = topLevelCategory(t.categoryName || 'Inne');
+      expMap.set(key, (expMap.get(key) || 0) + val);
+      totalExpense += val;
+    }
+  }
+
+  const totalFlow = Math.max(totalIncome, totalExpense);
+  if (totalFlow <= 0.01) {
+    return { totalFlow: 0, totalIncome: 0, totalExpense: 0, netSavings: 0, sources: [], targets: [] };
+  }
+
+  const INCOME_COLORS = ['#059669', '#0d9488', '#0284c7', '#2563eb', '#16a34a', '#64748b'];
+  const sortedInc = [...incMap.entries()].sort((a, b) => b[1] - a[1]);
+  const topInc = sortedInc.slice(0, 5);
+  const restInc = sortedInc.slice(5).reduce((s, [, v]) => s + v, 0);
+
+  const sources: SankeyNodeItem[] = topInc.map(([name, val], i) => ({
+    name: name.replace(/^Income:/, ''),
+    drillCategory: name,
+    amount: roundCurrency(val, baseCurrency),
+    share: Math.round((val / totalFlow) * 1000) / 10,
+    color: INCOME_COLORS[i % INCOME_COLORS.length]!,
+    kind: 'income',
+  }));
+  if (restInc > 0.01) {
+    sources.push({
+      name: 'Inne przychody',
+      drillCategory: '',
+      amount: roundCurrency(restInc, baseCurrency),
+      share: Math.round((restInc / totalFlow) * 1000) / 10,
+      color: '#64748b',
+      kind: 'income',
+    });
+  }
+  if (totalExpense > totalIncome + 0.01) {
+    const deficit = totalExpense - totalIncome;
+    sources.push({
+      name: 'Z rezerw / oszczędności',
+      drillCategory: '',
+      amount: roundCurrency(deficit, baseCurrency),
+      share: Math.round((deficit / totalFlow) * 1000) / 10,
+      color: '#d97706',
+      kind: 'deficit',
+    });
+  }
+
+  const sortedExp = [...expMap.entries()].sort((a, b) => b[1] - a[1]);
+  const topExp = sortedExp.slice(0, 6);
+  const restExp = sortedExp.slice(6).reduce((s, [, v]) => s + v, 0);
+
+  const targets: SankeyNodeItem[] = [];
+  if (totalIncome > totalExpense + 0.01) {
+    const sav = totalIncome - totalExpense;
+    targets.push({
+      name: 'Oszczędności netto',
+      drillCategory: '',
+      amount: roundCurrency(sav, baseCurrency),
+      share: Math.round((sav / totalFlow) * 1000) / 10,
+      color: '#059669',
+      kind: 'savings',
+    });
+  }
+  topExp.forEach(([name, val], i) => {
+    targets.push({
+      name,
+      drillCategory: name,
+      amount: roundCurrency(val, baseCurrency),
+      share: Math.round((val / totalFlow) * 1000) / 10,
+      color: EDITORIAL_PALETTE[i % (EDITORIAL_PALETTE.length - 1)]!,
+      kind: 'expense',
+    });
+  });
+  if (restExp > 0.01) {
+    targets.push({
+      name: 'Inne wydatki',
+      drillCategory: '',
+      amount: roundCurrency(restExp, baseCurrency),
+      share: Math.round((restExp / totalFlow) * 1000) / 10,
+      color: '#64748b',
+      kind: 'expense',
+    });
+  }
+
+  return {
+    totalFlow: roundCurrency(totalFlow, baseCurrency),
+    totalIncome: roundCurrency(totalIncome, baseCurrency),
+    totalExpense: roundCurrency(totalExpense, baseCurrency),
+    netSavings: roundCurrency(totalIncome - totalExpense, baseCurrency),
+    sources,
+    targets,
+  };
+}
+
+export interface WeekdaySpendingItem {
+  dayIndex: number; // 0=Mon .. 6=Sun
+  label: string;
+  total: number;
+  count: number;
+  avg: number;
+  share: number;
+}
+
+const WEEKDAY_LABELS = ['Pon', 'Wt', 'Śr', 'Czw', 'Pt', 'Sob', 'Nd'];
+
+/** Expense rhythm by day of the week (Mon–Sun): totals, counts, and average ticket size. */
+export function buildWeekdaySpending(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+): WeekdaySpendingItem[] {
+  const buckets = Array.from({ length: 7 }, (_, i) => ({ dayIndex: i, label: WEEKDAY_LABELS[i]!, total: 0, count: 0 }));
+  let grandTotal = 0;
+
+  for (const t of transactions) {
+    if (!isExpenseRow(t) || !/^\d{4}-\d{2}-\d{2}/.test(t.date)) continue;
+    const d = new Date(`${t.date.slice(0, 10)}T12:00:00Z`);
+    const monIdx = (d.getUTCDay() + 6) % 7;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    buckets[monIdx]!.total += val;
+    buckets[monIdx]!.count += 1;
+    grandTotal += val;
+  }
+
+  return buckets.map((b) => ({
+    dayIndex: b.dayIndex,
+    label: b.label,
+    total: roundCurrency(b.total, baseCurrency),
+    count: b.count,
+    avg: b.count > 0 ? roundCurrency(b.total / b.count, baseCurrency) : 0,
+    share: grandTotal > 0 ? Math.round((b.total / grandTotal) * 1000) / 10 : 0,
+  }));
+}
+
+export interface LargestExpenseItem {
+  id: string;
+  date: string;
+  payee: string;
+  category: string;
+  account: string;
+  amountInBase: number;
+}
+
+/** Top N single largest expense transactions in range. */
+export function buildLargestExpenses(
+  transactions: EnrichedTransaction[],
+  baseCurrency: Currency,
+  convert: (amount: number, from: Currency, to: Currency) => number,
+  limit = 8,
+): LargestExpenseItem[] {
+  const items: LargestExpenseItem[] = [];
+  for (const t of transactions) {
+    if (!isExpenseRow(t)) continue;
+    const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
+    items.push({
+      id: t.id,
+      date: t.date,
+      payee: (t.payee || t.memo || t.categoryName || 'Bez opisu').trim(),
+      category: t.categoryName || 'Bez kategorii',
+      account: t.account,
+      amountInBase: roundCurrency(val, baseCurrency),
+    });
+  }
+  return items.sort((a, b) => b.amountInBase - a.amountInBase).slice(0, limit);
+}

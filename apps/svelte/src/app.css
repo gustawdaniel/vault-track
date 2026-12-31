@@ -1,53 +1,53 @@
 :root,
 [data-theme='light'] {
-  /* McKinsey Institutional Executive Report */
-  --bg-canvas: #f4f5f7;
+  /* Optimistic McKinsey / Economist Editorial Report */
+  --bg-canvas: #f6f7f3;
   --bg-surface: #ffffff;
-  --bg-elevated: #f8f9fb;
-  --bg-hover: #eef1f5;
-  --bg-active: #e6ecf5;
+  --bg-elevated: #f1f5f9;
+  --bg-hover: #e6eef8;
+  --bg-active: #dbeafe;
 
-  --border-subtle: #d8dee6;
-  --border-strong: #94a3b8;
-  --border-focus: #051c2c;
+  --border-subtle: #d8e0ea;
+  --border-strong: #9fb0c6;
+  --border-focus: #1d4ed8;
 
-  --text-primary: #051c2c;
+  --text-primary: #0f253e;
   --text-secondary: #334155;
   --text-muted: #64748b;
 
-  --accent-primary: #051c2c;
-  --accent-primary-hover: #133654;
+  --accent-primary: #1d4ed8;
+  --accent-primary-hover: #1e40af;
   --accent-primary-fg: #ffffff;
-  --accent-primary-bg: rgba(5, 28, 44, 0.08);
+  --accent-primary-bg: rgba(29, 78, 216, 0.1);
 
-  --income: #006644;
-  --income-bg: rgba(0, 102, 68, 0.09);
-  --expense: #b91c1c;
-  --expense-bg: rgba(185, 28, 28, 0.09);
-  --warning: #9a5b00;
-  --warning-bg: rgba(180, 108, 0, 0.11);
+  --income: #059669;
+  --income-bg: rgba(5, 150, 105, 0.11);
+  --expense: #dc2626;
+  --expense-bg: rgba(220, 38, 38, 0.09);
+  --warning: #d97706;
+  --warning-bg: rgba(217, 119, 6, 0.12);
 
-  --hero-bg: #051c2c;
+  --hero-bg: #0f2942;
   --hero-fg: #ffffff;
-  --hero-muted: rgba(255, 255, 255, 0.72);
-  --hero-border: #051c2c;
-  --hero-accent: #2251ff;
-  --hero-chip-bg: rgba(255, 255, 255, 0.1);
-  --hero-chip-border: rgba(255, 255, 255, 0.24);
+  --hero-muted: rgba(226, 238, 255, 0.78);
+  --hero-border: #1e3a5f;
+  --hero-accent: #10b981;
+  --hero-chip-bg: rgba(255, 255, 255, 0.12);
+  --hero-chip-border: rgba(255, 255, 255, 0.28);
   --hero-active-bg: #ffffff;
-  --hero-active-fg: #051c2c;
-  --hero-gradient: #051c2c;
+  --hero-active-fg: #0f2942;
+  --hero-gradient: #0f2942;
 
   --card-shadow: none;
   --radius-card: 0px;
   --radius-btn: 0px;
 
-  --nw-gradient: #051c2c;
+  --nw-gradient: #0f2942;
   --reconcile-banner-bg: #fef2f2;
-  --reconcile-banner-border: #b91c1c;
-  --reconcile-header-fg: #991b1b;
+  --reconcile-banner-border: #dc2626;
+  --reconcile-header-fg: #b91c1c;
   --reconcile-item-bg: #ffffff;
-  --backdrop-bg: rgba(5, 28, 44, 0.48);
+  --backdrop-bg: rgba(15, 37, 62, 0.42);
   --scrollbar-thumb: #94a3b8;
   --scrollbar-thumb-hover: #64748b;
 

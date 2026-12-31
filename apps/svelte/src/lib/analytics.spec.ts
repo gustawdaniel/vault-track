@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCashflowSankey,
   buildCategoryBreakdown,
+  buildCategoryEvolution,
   buildCurrencyAllocation,
+  buildLargestExpenses,
   buildMonthSpendingComparison,
   buildNetWorthSeries,
   buildTopPayees,
+  buildWeekdaySpending,
   detectRecurringExpenses,
   formatBenchmarkAmount,
 } from './analytics';
@@ -116,5 +120,35 @@ describe('analytics engine', () => {
     expect(cmp.previous).toBe(200);
     expect(cmp.avg6m).toBe(200);
     expect(cmp.deltaVsAvgPct).toBe(-50);
+  });
+
+  it('builds stacked category evolution, balanced cashflow sankey, weekday rhythm, and largest expenses', () => {
+    const txs: EnrichedTransaction[] = [
+      mkTx({ id: 'inc1', date: '2026-11-05', amount: 5000, category: 'Income:Salary', categoryName: 'Income:Salary' }),
+      mkTx({ id: 'e1', date: '2026-11-09', amount: -400, category: 'Food:Groceries', categoryName: 'Food:Groceries', payee: 'Lidl' }), // Mon
+      mkTx({ id: 'e2', date: '2026-12-07', amount: -600, category: 'Food:Eating out', categoryName: 'Food:Eating out', payee: 'Viwok' }), // Mon
+      mkTx({ id: 'e3', date: '2026-12-12', amount: -1500, category: 'Housing:Rent', categoryName: 'Housing:Rent', payee: 'Landlord' }), // Sat
+    ];
+
+    const evo = buildCategoryEvolution(txs, 'PLN', convert, 'month', 'group');
+    expect(evo.periods).toHaveLength(2);
+    expect(evo.categories.map((c) => c.name)).toEqual(['Housing', 'Food']);
+    expect(evo.periods[0]!.values['Food']).toBe(400);
+    expect(evo.periods[1]!.values['Housing']).toBe(1500);
+
+    const sankey = buildCashflowSankey(txs, 'PLN', convert);
+    expect(sankey.totalIncome).toBe(5000);
+    expect(sankey.totalExpense).toBe(2500);
+    expect(sankey.netSavings).toBe(2500);
+    expect(sankey.targets[0]!.kind).toBe('savings');
+    expect(sankey.targets[0]!.amount).toBe(2500);
+
+    const wk = buildWeekdaySpending(txs, 'PLN', convert);
+    expect(wk).toHaveLength(7);
+    expect(wk[0]!.total).toBe(1000); // Mon: 400 + 600
+    expect(wk[5]!.total).toBe(1500); // Sat: 1500
+
+    const top = buildLargestExpenses(txs, 'PLN', convert, 2);
+    expect(top.map((t) => t.id)).toEqual(['e3', 'e2']);
   });
 });
