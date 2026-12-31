@@ -214,12 +214,13 @@
     max-width: 100%;
     background: var(--bg-surface);
     color: var(--text-primary);
-    padding: 20px;
+    border-left: 1px solid var(--border-strong);
+    padding: 18px;
     display: flex;
     flex-direction: column;
     gap: 14px;
     max-height: 100%;
-    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.2);
+    box-shadow: none;
   }
 
   .sheet-head {
@@ -227,20 +228,25 @@
     justify-content: space-between;
     align-items: flex-start;
     gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
   }
   .sheet-head h3 {
-    font-size: 16px;
-    font-weight: 800;
+    font-size: 14px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
   }
   .sheet-sub {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-muted);
     margin-top: 2px;
   }
   .close-btn {
-    width: 32px;
-    height: 32px;
-    border-radius: 99px;
+    width: 30px;
+    height: 30px;
+    border-radius: 0;
+    border: 1px solid var(--border-subtle);
     background: var(--bg-elevated);
     color: var(--text-secondary);
     display: grid;
@@ -257,20 +263,26 @@
     display: inline-flex;
     align-items: center;
     background: var(--bg-elevated);
-    border-radius: 99px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 0;
     padding-right: 4px;
   }
   .pchip {
-    padding: 6px 12px;
-    border-radius: 99px;
-    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 0;
+    border: 1px solid var(--border-subtle);
+    font-size: 11.5px;
     font-weight: 600;
     background: var(--bg-elevated);
     color: var(--text-secondary);
   }
+  .pchip-wrap .pchip {
+    border: none;
+  }
   .pchip.active {
     background: var(--accent-primary);
     color: var(--accent-primary-fg);
+    border-color: var(--accent-primary);
   }
   .pchip-del {
     font-size: 11px;
@@ -288,19 +300,20 @@
   .save-preset-row input {
     flex: 1;
     min-width: 0;
-    padding: 8px 11px;
-    border-radius: 12px;
+    padding: 8px 10px;
+    border-radius: 0;
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
     font-size: 12.5px;
   }
   .save-btn {
     padding: 8px 14px;
-    border-radius: 12px;
+    border-radius: 0;
+    border: 1px solid var(--accent-primary);
     background: var(--accent-primary-bg);
     color: var(--accent-primary);
     font-weight: 700;
-    font-size: 12.5px;
+    font-size: 12px;
   }
   .save-btn:disabled {
     opacity: 0.45;
@@ -313,15 +326,16 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 0;
   }
   .acc-check-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 10px;
-    border-radius: 12px;
+    padding: 8px 8px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--border-subtle);
     cursor: pointer;
   }
   .acc-check-row:hover {
@@ -337,14 +351,14 @@
     min-width: 0;
   }
   .acc-check-left input {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     accent-color: var(--accent-primary);
     flex-shrink: 0;
   }
   .acc-check-name {
     font-weight: 600;
-    font-size: 13px;
+    font-size: 12.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -356,21 +370,25 @@
   }
 
   .hid-toggle {
-    margin-top: 8px;
-    font-size: 12px;
-    font-weight: 600;
+    margin-top: 10px;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
     color: var(--text-muted);
     text-align: left;
-    padding: 4px 6px;
+    padding: 4px 4px;
   }
 
   .done-btn {
-    padding: 12px;
-    border-radius: 14px;
+    padding: 11px;
+    border-radius: 0;
     background: var(--accent-primary);
     color: var(--accent-primary-fg);
     font-weight: 700;
-    font-size: 14px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
   }
 
   @media (max-width: 768px) {
@@ -381,7 +399,9 @@
     .preset-sheet {
       width: 100%;
       max-height: 86vh;
-      border-radius: 24px 24px 0 0;
+      border-left: none;
+      border-top: 1px solid var(--border-strong);
+      border-radius: 0;
     }
   }
 </style>

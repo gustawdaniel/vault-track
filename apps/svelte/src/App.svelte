@@ -397,6 +397,15 @@
     })
   );
 
+  // Full list for form <select> controls so editing a transaction or assert on a zero-balance
+  // or archived account always preserves and displays the selected account.
+  let allSelectableAccounts = $derived(
+    [...reconciliation.accountsWithMeta].sort((a, b) => {
+      if (!!a.hidden !== !!b.hidden) return a.hidden ? 1 : -1;
+      return (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, 'pl');
+    })
+  );
+
   let selectedAccountIds = $derived(
     filter.accountIds && filter.accountIds.length > 0
       ? filter.accountIds
@@ -1604,7 +1613,7 @@
   // --- Actions: Balance Asserts & Reconciliation ---
   function openNewAssertDrawer(accountId?: string) {
     editingAssertId = null;
-    const targetAccId = accountId || filter.accountId || visibleAccounts[0]?.id || '';
+    const targetAccId = accountId || filter.accountId || visibleAccounts[0]?.id || allSelectableAccounts[0]?.id || '';
     assertFormAccountId = targetAccId;
     assertFormDate = new Date().toISOString().split('T')[0]!;
     const accMeta = reconciliation.accountsWithMeta.find((a) => a.id === targetAccId);
@@ -2971,8 +2980,8 @@
                 {txFormMode === 'transfer' ? 'Z konta (źródłowe)' : 'Konto'}
               </label>
               <select id="tx-acc" class="input" bind:value={txFormAccountId} required>
-                {#each visibleAccounts as a (a.id)}
-                  <option value={a.id}>{a.name} ({a.currency})</option>
+                {#each allSelectableAccounts as a (a.id)}
+                  <option value={a.id}>{a.name} ({a.currency}){a.hidden ? ' [archiwum]' : ''}</option>
                 {/each}
               </select>
             </div>
@@ -2981,8 +2990,8 @@
               <div class="field">
                 <label for="tx-target-acc">Na konto (docelowe)</label>
                 <select id="tx-target-acc" class="input" bind:value={txFormTargetAccountId} required>
-                  {#each visibleAccounts as a (a.id)}
-                    <option value={a.id}>{a.name} ({a.currency})</option>
+                  {#each allSelectableAccounts as a (a.id)}
+                    <option value={a.id}>{a.name} ({a.currency}){a.hidden ? ' [archiwum]' : ''}</option>
                   {/each}
                 </select>
               </div>
@@ -3274,8 +3283,8 @@
             <div class="field">
               <label for="as-acc">Konto</label>
               <select id="as-acc" class="input" bind:value={assertFormAccountId} required>
-                {#each visibleAccounts as a (a.id)}
-                  <option value={a.id}>{a.name} ({a.currency})</option>
+                {#each allSelectableAccounts as a (a.id)}
+                  <option value={a.id}>{a.name} ({a.currency}){a.hidden ? ' [archiwum]' : ''}</option>
                 {/each}
               </select>
             </div>
@@ -5035,20 +5044,23 @@
     font-weight: 700;
     color: var(--accent-primary);
     padding: 2px 6px;
-    border-radius: 8px;
+    border-radius: 0;
+    border: 1px solid var(--border-subtle);
   }
   .sb-preset-add:hover {
     background: var(--accent-primary-bg);
+    border-color: var(--accent-primary);
   }
   .sb-preset-chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
   }
   .preset-chip {
-    padding: 5px 11px;
-    border-radius: 99px;
-    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 0;
+    border: 1px solid var(--border-subtle);
+    font-size: 11.5px;
     font-weight: 600;
     background: var(--bg-elevated);
     color: var(--text-secondary);
@@ -5058,15 +5070,17 @@
   .preset-chip:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+    border-color: var(--border-strong);
   }
   .preset-chip.active {
     background: var(--accent-primary);
     color: var(--accent-primary-fg);
+    border-color: var(--accent-primary);
   }
 
   .sb-acc-check {
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     accent-color: var(--accent-primary);
     flex-shrink: 0;
     margin-right: 4px;
@@ -5077,24 +5091,25 @@
     display: none;
     align-items: center;
     gap: 8px;
-    font-size: 15px;
-    letter-spacing: -0.02em;
+    font-size: 14px;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
   }
   .mobile-brand-mark {
-    width: 26px;
-    height: 26px;
-    border-radius: 9px;
-    background: var(--hero-gradient);
-    color: #fff;
+    width: 24px;
+    height: 24px;
+    border-radius: 0;
+    background: var(--accent-primary);
+    color: var(--accent-primary-fg);
     display: grid;
     place-items: center;
-    font-weight: 900;
-    font-size: 13px;
+    font-weight: 800;
+    font-size: 12px;
   }
   .sync-live-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 99px;
+    width: 6px;
+    height: 6px;
+    border-radius: 0;
     background: var(--accent-primary);
     animation: pulseDot 1.2s ease-in-out infinite;
   }
@@ -5111,44 +5126,59 @@
     display: none;
   }
 
-  /* Soften cards & drawers to match Neobank Cards */
+  /* Sharp architectural overrides (Asahi Terminal dark / McKinsey Report light) */
   .net-worth-panel {
-    background: var(--hero-gradient);
-    color: #ffffff;
-    border-radius: 18px;
-    margin: 10px 12px;
+    background: var(--hero-bg);
+    color: var(--hero-fg);
+    border-radius: 0;
+    margin: 0;
     border: none;
-    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.22);
+    border-bottom: 1px solid var(--hero-border);
+    border-top: 2px solid var(--hero-accent);
+    box-shadow: none;
   }
   .net-worth-panel .nw-label,
   .net-worth-panel .nw-meta,
   .net-worth-panel .nw-subvalue,
   .net-worth-panel .nw-eye {
-    color: rgba(255, 255, 255, 0.85);
+    color: var(--hero-muted);
   }
   .net-worth-panel .nw-value {
-    color: #ffffff;
+    color: var(--hero-fg);
   }
   .net-worth-panel .currency-select {
-    background: rgba(255, 255, 255, 0.2);
-    color: #ffffff;
-    border-color: rgba(255, 255, 255, 0.25);
-    border-radius: 10px;
+    background: var(--hero-chip-bg);
+    color: var(--hero-fg);
+    border-color: var(--hero-chip-border);
+    border-radius: 0;
   }
   .net-worth-panel .currency-select option {
-    color: #0f172a;
-    background: #ffffff;
+    color: var(--text-primary);
+    background: var(--bg-surface);
   }
 
-  .panel {
-    border-radius: var(--radius-card);
-    box-shadow: var(--card-shadow);
-  }
-  .btn {
-    border-radius: var(--radius-btn);
-  }
-  .drawer-panel {
-    border-radius: 24px 0 0 24px;
+  .panel,
+  .btn,
+  .input,
+  .account-row,
+  .nav-tab,
+  .drawer-panel,
+  .account-pill,
+  .cat-badge,
+  .sync-pill,
+  .mode-btn,
+  .assert-badge,
+  .kpi-card,
+  .reconcile-banner,
+  .reconcile-item,
+  .status-toast,
+  .icon-btn,
+  .close-btn,
+  .brand-dot,
+  .acc-dot,
+  .mobile-fab {
+    border-radius: 0;
+    box-shadow: none;
   }
 
   @media (max-width: 768px) {
@@ -5162,13 +5192,13 @@
     .topbar {
       flex-wrap: nowrap;
       justify-content: space-between;
-      padding: 10px 14px;
+      padding: 8px 12px;
     }
     .mobile-preset-strip {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 8px 12px;
+      padding: 7px 12px;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border-subtle);
       overflow-x: auto;
@@ -5183,15 +5213,15 @@
       grid-template-columns: 1fr 1fr auto 1fr 1fr;
       align-items: center;
       position: fixed;
-      left: 12px;
-      right: 12px;
-      bottom: max(10px, env(safe-area-inset-bottom));
+      left: 0;
+      right: 0;
+      bottom: 0;
       z-index: 42;
       background: var(--bg-surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 26px;
-      padding: 6px 8px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+      border-top: 1px solid var(--border-strong);
+      border-radius: 0;
+      padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+      box-shadow: none;
     }
     .mnav-item {
       display: flex;
@@ -5200,31 +5230,33 @@
       gap: 2px;
       padding: 4px 2px;
       color: var(--text-muted);
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
     .mnav-item.active {
       color: var(--accent-primary);
     }
     .mnav-ico {
-      font-size: 18px;
+      font-size: 16px;
       line-height: 1.1;
     }
     .mnav-add {
-      width: 48px;
-      height: 48px;
-      border-radius: 99px;
-      background: var(--hero-gradient);
-      color: #ffffff;
-      font-size: 26px;
+      width: 40px;
+      height: 36px;
+      border-radius: 0;
+      background: var(--accent-primary);
+      color: var(--accent-primary-fg);
+      font-size: 22px;
       font-weight: 700;
       display: grid;
       place-items: center;
-      margin: -18px 4px 0;
-      box-shadow: 0 8px 20px rgba(79, 70, 229, 0.38);
+      margin: 0 4px;
+      box-shadow: none;
     }
     .drawer-panel {
-      border-radius: 24px 24px 0 0;
+      border-radius: 0;
     }
   }
 </style>

@@ -1,89 +1,114 @@
 :root,
 [data-theme='light'] {
-  --bg-canvas: #f1f2f6;
+  /* McKinsey Institutional Executive Report */
+  --bg-canvas: #f4f5f7;
   --bg-surface: #ffffff;
-  --bg-elevated: #f4f5f9;
-  --bg-hover: #eaecf4;
-  --bg-active: #eef2ff;
+  --bg-elevated: #f8f9fb;
+  --bg-hover: #eef1f5;
+  --bg-active: #e6ecf5;
 
-  --border-subtle: rgba(15, 23, 42, 0.07);
-  --border-strong: rgba(15, 23, 42, 0.14);
-  --border-focus: #4f46e5;
+  --border-subtle: #d8dee6;
+  --border-strong: #94a3b8;
+  --border-focus: #051c2c;
 
-  --text-primary: #111318;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --text-primary: #051c2c;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
 
-  --accent-primary: #4f46e5;
-  --accent-primary-hover: #4338ca;
+  --accent-primary: #051c2c;
+  --accent-primary-hover: #133654;
   --accent-primary-fg: #ffffff;
-  --accent-primary-bg: rgba(79, 70, 229, 0.11);
+  --accent-primary-bg: rgba(5, 28, 44, 0.08);
 
-  --income: #059669;
-  --income-bg: rgba(16, 185, 129, 0.12);
-  --expense: #e11d48;
-  --expense-bg: rgba(239, 68, 68, 0.1);
-  --warning: #d97706;
-  --warning-bg: rgba(245, 158, 11, 0.14);
+  --income: #006644;
+  --income-bg: rgba(0, 102, 68, 0.09);
+  --expense: #b91c1c;
+  --expense-bg: rgba(185, 28, 28, 0.09);
+  --warning: #9a5b00;
+  --warning-bg: rgba(180, 108, 0, 0.11);
 
-  --hero-gradient: linear-gradient(135deg, #312e81 0%, #4f46e5 52%, #0ea5e9 100%);
-  --card-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
-  --radius-card: 20px;
-  --radius-btn: 13px;
+  --hero-bg: #051c2c;
+  --hero-fg: #ffffff;
+  --hero-muted: rgba(255, 255, 255, 0.72);
+  --hero-border: #051c2c;
+  --hero-accent: #2251ff;
+  --hero-chip-bg: rgba(255, 255, 255, 0.1);
+  --hero-chip-border: rgba(255, 255, 255, 0.24);
+  --hero-active-bg: #ffffff;
+  --hero-active-fg: #051c2c;
+  --hero-gradient: #051c2c;
 
-  --nw-gradient: linear-gradient(135deg, #312e81 0%, #4f46e5 52%, #0ea5e9 100%);
-  --reconcile-banner-bg: #fff1f2;
-  --reconcile-banner-border: #fecdd3;
-  --reconcile-header-fg: #be123c;
+  --card-shadow: none;
+  --radius-card: 0px;
+  --radius-btn: 0px;
+
+  --nw-gradient: #051c2c;
+  --reconcile-banner-bg: #fef2f2;
+  --reconcile-banner-border: #b91c1c;
+  --reconcile-header-fg: #991b1b;
   --reconcile-item-bg: #ffffff;
-  --backdrop-bg: rgba(15, 23, 42, 0.42);
-  --scrollbar-thumb: #cbd5e1;
-  --scrollbar-thumb-hover: #94a3b8;
+  --backdrop-bg: rgba(5, 28, 44, 0.48);
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-thumb-hover: #64748b;
 
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
+  --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
 }
 
 [data-theme='dark'] {
-  --bg-canvas: #09090d;
-  --bg-surface: #15151e;
-  --bg-elevated: #1e1e2b;
-  --bg-hover: #262638;
-  --bg-active: #282745;
+  /* Asahi Matrix Terminal */
+  --bg-canvas: #000000;
+  --bg-surface: #050a06;
+  --bg-elevated: #0a140c;
+  --bg-hover: #102415;
+  --bg-active: rgba(0, 255, 65, 0.16);
 
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --border-focus: #818cf8;
+  --border-subtle: rgba(0, 255, 65, 0.22);
+  --border-strong: rgba(0, 255, 65, 0.5);
+  --border-focus: #00ff41;
 
-  --text-primary: #fafafa;
-  --text-secondary: #c4c7d4;
-  --text-muted: #8b8fa3;
+  --text-primary: #d0ffd8;
+  --text-secondary: #6ee787;
+  --text-muted: #2d8a42;
 
-  --accent-primary: #818cf8;
-  --accent-primary-hover: #a5b4fc;
-  --accent-primary-fg: #0f1021;
-  --accent-primary-bg: rgba(129, 140, 248, 0.16);
+  --accent-primary: #00ff41;
+  --accent-primary-hover: #52ff7d;
+  --accent-primary-fg: #000000;
+  --accent-primary-bg: rgba(0, 255, 65, 0.14);
 
-  --income: #34d399;
-  --income-bg: rgba(52, 211, 153, 0.15);
-  --expense: #fb7185;
-  --expense-bg: rgba(251, 113, 133, 0.15);
-  --warning: #fbbf24;
-  --warning-bg: rgba(251, 191, 36, 0.16);
+  --income: #00ff41;
+  --income-bg: rgba(0, 255, 65, 0.12);
+  --expense: #ff3355;
+  --expense-bg: rgba(255, 51, 85, 0.15);
+  --warning: #d7ff70;
+  --warning-bg: rgba(215, 255, 112, 0.14);
 
-  --hero-gradient: linear-gradient(135deg, #3730a3 0%, #6366f1 55%, #0284c7 100%);
-  --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  --radius-card: 20px;
-  --radius-btn: 13px;
+  --hero-bg: #050a06;
+  --hero-fg: #00ff41;
+  --hero-muted: #6ee787;
+  --hero-border: #00ff41;
+  --hero-accent: #00ff41;
+  --hero-chip-bg: rgba(0, 255, 65, 0.1);
+  --hero-chip-border: rgba(0, 255, 65, 0.45);
+  --hero-active-bg: #00ff41;
+  --hero-active-fg: #000000;
+  --hero-gradient: #050a06;
 
-  --nw-gradient: linear-gradient(135deg, #3730a3 0%, #6366f1 55%, #0284c7 100%);
-  --reconcile-banner-bg: rgba(251, 113, 133, 0.09);
-  --reconcile-banner-border: rgba(251, 113, 133, 0.28);
-  --reconcile-header-fg: #fda4af;
-  --reconcile-item-bg: rgba(21, 21, 30, 0.85);
-  --backdrop-bg: rgba(5, 6, 12, 0.68);
-  --scrollbar-thumb: #2b2c40;
-  --scrollbar-thumb-hover: #3e405c;
+  --card-shadow: none;
+  --radius-card: 0px;
+  --radius-btn: 0px;
+
+  --nw-gradient: #050a06;
+  --reconcile-banner-bg: rgba(255, 51, 85, 0.08);
+  --reconcile-banner-border: #ff3355;
+  --reconcile-header-fg: #ff5577;
+  --reconcile-item-bg: #050a06;
+  --backdrop-bg: rgba(0, 0, 0, 0.78);
+  --scrollbar-thumb: #006b1c;
+  --scrollbar-thumb-hover: #00ff41;
+
+  --font-sans: 'JetBrains Mono', 'IBM Plex Mono', monospace;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
 }
 
 * {
@@ -93,8 +118,8 @@
 }
 
 ::selection {
-  background: var(--accent-primary-bg);
-  color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
 }
 
 html,
@@ -103,7 +128,7 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -123,15 +148,15 @@ body {
 
 /* Custom scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: var(--bg-canvas);
 }
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: 99px;
+  border-radius: 0;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
@@ -153,6 +178,7 @@ textarea {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
+  border-radius: 0;
 }
 
 button {
@@ -165,6 +191,6 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 button:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 1px;
+  outline: 1px solid var(--border-focus);
+  outline-offset: 0;
 }
