@@ -3,6 +3,7 @@ import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import { uid } from 'uid';
 import type {
   Account,
+  AccountPreset,
   AppEvent,
   AppState,
   Assert,
@@ -40,6 +41,7 @@ export function createEmptyState(): AppState {
     categories: {},
     projects: {},
     asserts: {},
+    presets: {},
   };
 }
 
@@ -90,6 +92,14 @@ export function applyEventMutable(state: AppState, event: AppEvent): void {
       break;
     case 'ASSERT_DELETED':
       if (p.id) delete state.asserts[p.id];
+      break;
+    case 'PRESET_CREATED':
+    case 'PRESET_UPDATED':
+      if (!state.presets) state.presets = {};
+      if (p.id) state.presets[p.id] = p;
+      break;
+    case 'PRESET_DELETED':
+      if (state.presets && p.id) delete state.presets[p.id];
       break;
   }
 }
@@ -240,6 +250,7 @@ function copyOf(state: AppState): AppState {
     categories: { ...state.categories },
     projects: { ...state.projects },
     asserts: { ...state.asserts },
+    presets: { ...(state.presets || {}) },
   };
 }
 
@@ -250,6 +261,7 @@ async function readStored(meta: MetaReader): Promise<{ state: AppState; rev: Rev
   const cached = await meta.get('snapshot');
   if (!cached?.value) return null;
   const state = cached.value as AppState;
+  if (!state.presets) state.presets = {};
   for (const ev of ((await meta.get('tail'))?.value ?? []) as AppEvent[]) applyEventMutable(state, ev);
   return { state, rev };
 }
@@ -352,6 +364,7 @@ export async function importBackupIntoLocalDB(backup: {
   categories?: PersistedCategory[];
   projects?: PersistedProject[];
   asserts?: Assert[];
+  presets?: AccountPreset[];
 }): Promise<{ state: AppState; eventCount: number }> {
   const deviceId = await getDeviceId();
   const accounts = backup.accounts || [];
@@ -359,6 +372,7 @@ export async function importBackupIntoLocalDB(backup: {
   const categories = backup.categories || [];
   const projects = backup.projects || [];
   const asserts = backup.asserts || [];
+  const presets = backup.presets || [];
 
   // Extract projects from transaction categories if projects array is empty
   const projectSet = new Set<string>(projects.map((p) => p.project));
@@ -445,6 +459,18 @@ export async function importBackupIntoLocalDB(backup: {
     });
   }
 
+  for (const item of presets) {
+    const h = await hashEntityId(item.id);
+    events.push({
+      eventId: `${deviceId}:migration:preset:${h}`,
+      deviceId,
+      counter: counter++,
+      timestamp,
+      type: 'PRESET_CREATED',
+      payload: item,
+    });
+  }
+
   const state = createEmptyState();
   const rev = await writeAtomically(async (tx) => {
     for (const ev of events) {
@@ -514,6 +540,7 @@ async function fetchSnapshot(
       categories: byId<PersistedCategory>(snapshot.categories),
       projects: byId<PersistedProject>(snapshot.projects),
       asserts: byId<Assert>(snapshot.asserts),
+      presets: byId<AccountPreset>(snapshot.presets),
     },
     timestamp: Number(snapshot.timestamp || 0),
     cursor: Number(snapshot.cursor || 0),

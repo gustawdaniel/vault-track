@@ -285,6 +285,29 @@ export async function initDB() {
         );
     `);
 
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS presets (
+            group_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            "order" INTEGER DEFAULT 0,
+            data_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (group_id, id)
+        );
+    `);
+
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS benchmarks (
+            date TEXT NOT NULL,
+            metric TEXT NOT NULL,
+            value REAL NOT NULL,
+            source TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (date, metric)
+        );
+    `);
+
     await initAgentKeys(db);
 }
 

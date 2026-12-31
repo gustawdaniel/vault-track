@@ -2,16 +2,23 @@
   import { onMount } from 'svelte';
   import { manualSource, SOURCE_LABEL, sourcesOf } from './lib/sources';
   import TxDetails from './lib/TxDetails.svelte';
+  import DashboardView from './components/DashboardView.svelte';
+  import AnalyticsView from './components/AnalyticsView.svelte';
+  import SyncView from './components/SyncView.svelte';
+  import PresetDrawer from './components/PresetDrawer.svelte';
+  import { buildMonthSpendingComparison } from './lib/analytics';
   import { zonedIso } from './lib/dates';
   import { uid } from 'uid';
   import QRCode from 'qrcode';
   import {
     ALL_CURRENCIES,
     type Account,
+    type AccountPreset,
     type AccountType,
     type AppState,
     type Assert,
     type Currency,
+    type CurrencyHistoryData,
     type FailingAssert,
     type LedgerFilter,
     type PersistedCategory,
@@ -70,9 +77,13 @@
   let errorNotices = $state<Array<{ id: number; message: string; time: string; count: number }>>([]);
   let errorSeq = 0;
 
-  // Navigation: 'ledger' | 'analytics' | 'categories' | 'sync'
-  type Tab = 'ledger' | 'analytics' | 'categories' | 'sync';
-  let activeTab = $state<Tab>('ledger');
+  // Navigation: 'dashboard' | 'ledger' | 'analytics' | 'categories' | 'sync'
+  type Tab = 'dashboard' | 'ledger' | 'analytics' | 'categories' | 'sync';
+  let activeTab = $state<Tab>('dashboard');
+  let syncSubTab = $state<'banks' | 'device' | 'mcp'>('banks');
+  let presetDrawerOpen = $state(false);
+  let activePresetId = $state<string>('all');
+  let currencyHistory = $state<CurrencyHistoryData | null>(null);
   let mobileSidebarOpen = $state(false);
   let mobileFiltersOpen = $state(false);
   let theme = $state<'light' | 'dark'>('light');
@@ -87,22 +98,28 @@
     localStorage.setItem('ocm-theme', theme);
   }
 
-  // --- Deep links: /?tab=sync&account=...&currency=BTC ---
+  // --- Deep links: /?tab=dashboard&account=...&currency=PLN ---
   function readUrlState() {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
 
     const tab = params.get('tab');
-    activeTab = tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync'
-      ? tab
-      : 'ledger';
+    activeTab =
+      tab === 'dashboard' || tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync'
+        ? tab
+        : 'dashboard';
 
     const currency = params.get('currency');
     baseCurrency = currency && (ALL_CURRENCIES as readonly string[]).includes(currency)
       ? (currency as Currency)
       : 'PLN';
 
-    filter.accountId = params.get('account') || '';
+    const accParam = params.get('account') || '';
+    filter.accountId = accParam;
+    if (accParam) {
+      filter.accountIds = [accParam];
+      activePresetId = 'custom';
+    }
     filter.search = params.get('q') || '';
     filter.category = params.get('category') || '';
     filter.project = params.get('project') || '';
@@ -182,6 +199,7 @@
   // Ledger Filters
   let filter = $state<LedgerFilter>({
     accountId: '',
+    accountIds: [],
     search: '',
     category: '',
     project: '',
@@ -340,14 +358,195 @@
     Object.values(appState.projects).sort((a, b) => a.project.localeCompare(b.project))
   );
   let assertsList = $derived(Object.values(appState.asserts));
+  let presetsList = $derived(
+    Object.values(appState.presets || {}).sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name, 'pl'),
+    ),
+  );
 
   let reconciliation = $derived(
     computeAccountsAndReconciliation(accountsList, transactionsList, assertsList)
   );
 
+  let accountsMetaById = $derived(
+    Object.fromEntries(reconciliation.accountsWithMeta.map((a) => [a.id, a]))
+  );
+
   let visibleAccounts = $derived(
     reconciliation.accountsWithMeta.filter((a) => showHiddenAccounts || !a.hidden)
   );
+
+  let selectedAccountIds = $derived(
+    filter.accountIds && filter.accountIds.length > 0
+      ? filter.accountIds
+      : filter.accountId
+        ? [filter.accountId]
+        : [],
+  );
+
+  let scopedActiveAccounts = $derived.by(() => {
+    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
+    return reconciliation.accountsWithMeta.filter((a) => !a.hidden && (!set || set.has(a.id)));
+  });
+
+  let scopedHiddenAccounts = $derived.by(() => {
+    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
+    return reconciliation.accountsWithMeta.filter((a) => a.hidden && (!set || set.has(a.id)));
+  });
+
+  let activePresetLabel = $derived.by(() => {
+    if (activePresetId === 'all' || selectedAccountIds.length === 0) return 'Wszystko';
+    if (activePresetId === 'no-crypto') return 'Bez krypto';
+    const custom = presetsList.find((p) => p.id === activePresetId);
+    if (custom) return custom.name;
+    if (selectedAccountIds.length === 1) {
+      return appState.accounts[selectedAccountIds[0]!]?.name || '1 konto';
+    }
+    return `Własny (${selectedAccountIds.length})`;
+  });
+
+  let scopedNetWorth = $derived.by(() => {
+    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
+    let sum = 0;
+    for (const acc of reconciliation.accountsWithMeta) {
+      if (set ? !set.has(acc.id) : acc.hidden) continue;
+      sum += convertCurrency(acc.balance, acc.currency, baseCurrency);
+    }
+    return roundCurrency(sum, baseCurrency);
+  });
+
+  let scopedEnrichedTransactions = $derived(
+    buildLedgerTimeline(
+      transactionsList,
+      [],
+      accountsList,
+      categoriesList,
+      {
+        accountId: selectedAccountIds.length === 1 ? selectedAccountIds[0]! : '',
+        accountIds: selectedAccountIds,
+        search: '',
+        category: '',
+        project: '',
+        type: 'all',
+        dateFrom: '',
+        dateTo: '',
+      },
+      reconciliation.runningBalanceByTxId,
+      reconciliation.assertStatusById,
+    ).flatMap((item) => (item.kind === 'transaction' ? [item.tx] : [])),
+  );
+
+  let monthSpendingComparison = $derived(
+    buildMonthSpendingComparison(scopedEnrichedTransactions, baseCurrency, convertCurrency),
+  );
+
+  let scopedUncategorizedCount = $derived(
+    scopedEnrichedTransactions.filter((t) => !t.isTransfer && isUncategorizedCategory(t.categoryName)).length,
+  );
+
+  let scopedFailingAsserts = $derived.by(() => {
+    if (selectedAccountIds.length === 0) return reconciliation.failingAsserts;
+    const set = new Set(selectedAccountIds);
+    return reconciliation.failingAsserts.filter((f) => set.has(f.accountId));
+  });
+
+  let bankStatusByAccount = $derived.by(() => {
+    const map = new Map<string, { status: string; daysLeft: number | null; lastSyncAt: number | null; aspspName: string | null }>();
+    for (const link of bankLinksByAccount) {
+      if (!link.vaulttrackAccountId) continue;
+      const daysLeft = link.expiresAt ? Math.ceil((link.expiresAt - Date.now()) / DAY) : null;
+      map.set(link.vaulttrackAccountId, {
+        status: link.status,
+        daysLeft,
+        lastSyncAt: link.lastSyncAt,
+        aspspName: link.aspspName,
+      });
+    }
+    return map;
+  });
+
+  function persistScopeSelection() {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem('ocm-preset-id', activePresetId);
+    localStorage.setItem('ocm-account-ids', JSON.stringify(filter.accountIds || []));
+  }
+
+  function applyBuiltinPreset(kind: 'all' | 'no-crypto') {
+    activePresetId = kind;
+    if (kind === 'all') {
+      filter.accountId = '';
+      filter.accountIds = [];
+    } else {
+      const ids = accountsList.filter((a) => !CRYPTO_CURRENCIES.has(a.currency)).map((a) => a.id);
+      filter.accountId = '';
+      filter.accountIds = ids;
+    }
+    visibleRowLimit = 250;
+    persistScopeSelection();
+  }
+
+  function applyUserPreset(preset: AccountPreset) {
+    activePresetId = preset.id;
+    filter.accountId = preset.accountIds.length === 1 ? preset.accountIds[0]! : '';
+    filter.accountIds = [...preset.accountIds];
+    visibleRowLimit = 250;
+    persistScopeSelection();
+  }
+
+  function toggleAccountInScope(accId: string) {
+    const allIds = accountsList.map((a) => a.id);
+    const current = new Set(selectedAccountIds.length === 0 ? allIds : selectedAccountIds);
+    if (current.has(accId)) {
+      if (current.size > 1) current.delete(accId);
+    } else {
+      current.add(accId);
+    }
+    const next = [...current];
+    if (next.length === allIds.length) {
+      applyBuiltinPreset('all');
+      return;
+    }
+    filter.accountIds = next;
+    filter.accountId = next.length === 1 ? next[0]! : '';
+    const match = presetsList.find(
+      (p) => p.accountIds.length === next.length && p.accountIds.every((id) => current.has(id)),
+    );
+    activePresetId = match ? match.id : 'custom';
+    visibleRowLimit = 250;
+    persistScopeSelection();
+  }
+
+  function focusSingleAccount(accId: string) {
+    filter.accountId = accId;
+    filter.accountIds = [accId];
+    activePresetId = 'custom';
+    visibleRowLimit = 250;
+    persistScopeSelection();
+    setActiveTab('ledger');
+    mobileSidebarOpen = false;
+  }
+
+  async function saveAccountPreset(name: string, accountIds: string[]) {
+    const existing = presetsList.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    const preset: AccountPreset = {
+      id: existing?.id || uid(11),
+      name,
+      accountIds: [...accountIds],
+      order: existing?.order ?? presetsList.length,
+    };
+    await commitEvents([{ type: existing ? 'PRESET_UPDATED' : 'PRESET_CREATED', payload: preset }]);
+    activePresetId = preset.id;
+    filter.accountIds = [...preset.accountIds];
+    filter.accountId = preset.accountIds.length === 1 ? preset.accountIds[0]! : '';
+    persistScopeSelection();
+    notify(`Zapisano preset „${name}”`);
+  }
+
+  async function deleteAccountPreset(id: string) {
+    await commitEvents([{ type: 'PRESET_DELETED', payload: { id } }]);
+    if (activePresetId === id) applyBuiltinPreset('all');
+    notify('Usunięto preset');
+  }
 
   const CRYPTO_CURRENCIES = new Set(['BTC', 'ETH', 'SOL', 'DOGE']);
 
@@ -790,14 +989,14 @@
     }
   }
 
-  async function syncBankLinks() {
+  async function syncBankLinks(linkId?: string) {
     if (!derivedGroupId) return;
-    bankBusy = 'sync';
+    bankBusy = linkId || 'sync';
     try {
       const response = await fetch(`${backendUrl}/connectors/enablebanking/sync`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-sync-group-id': derivedGroupId },
-        body: '{}',
+        body: JSON.stringify(linkId ? { linkId } : {}),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -807,6 +1006,26 @@
       await handleManualSync();
     } catch (e: any) {
       notify(`Synchronizacja banków nie powiodła się: ${e.message}`);
+    } finally {
+      bankBusy = null;
+    }
+  }
+
+  async function unmapBankLink(linkId: string) {
+    if (!derivedGroupId) return;
+    if (!confirm('Odłączyć ten kanał bankowy? Transakcje już pobrane pozostaną w księdze.')) return;
+    bankBusy = linkId;
+    try {
+      const response = await fetch(`${backendUrl}/connectors/enablebanking/unmap`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-sync-group-id': derivedGroupId },
+        body: JSON.stringify({ linkId }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      notify('Odłączono połączenie bankowe');
+      await refreshBankLinks();
+    } catch (e: any) {
+      notify(`Nie udało się odłączyć: ${e.message}`);
     } finally {
       bankBusy = null;
     }
@@ -857,6 +1076,19 @@
     }
   }
 
+  async function fetchCurrencyHistory() {
+    try {
+      const res = await fetch(`${backendUrl}/currency/history`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        currencyHistory = (await res.json()) as CurrencyHistoryData;
+      }
+    } catch {
+      // Analytics degrades cleanly to live rates
+    }
+  }
+
   onMount(async () => {
     const savedTheme = localStorage.getItem('ocm-theme');
     theme = savedTheme === 'dark' ? 'dark' : 'light';
@@ -893,6 +1125,23 @@
     loading = false;
 
     readUrlState();
+    // Restore saved preset selection if URL did not specify a single account
+    if (!filter.accountId) {
+      const savedPreset = localStorage.getItem('ocm-preset-id');
+      const savedIdsRaw = localStorage.getItem('ocm-account-ids');
+      if (savedPreset && savedPreset !== 'all') {
+        try {
+          const parsedIds = JSON.parse(savedIdsRaw || '[]');
+          if (Array.isArray(parsedIds) && parsedIds.length > 0) {
+            activePresetId = savedPreset;
+            filter.accountIds = parsedIds;
+            if (parsedIds.length === 1) filter.accountId = parsedIds[0];
+          }
+        } catch {
+          // ignore malformed localStorage
+        }
+      }
+    }
     urlReady = true;
     window.addEventListener('popstate', readUrlState);
 
@@ -909,6 +1158,7 @@
     void startLiveSync();
 
     fetchLiveExchangeRates();
+    void fetchCurrencyHistory();
   });
 
   // --- Actions: Transactions ---
@@ -1659,6 +1909,7 @@
       categories: Object.values(appState.categories),
       projects: Object.values(appState.projects),
       asserts: Object.values(appState.asserts),
+      presets: Object.values(appState.presets || {}),
     };
     const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1763,13 +2014,46 @@
       </div>
     </div>
 
-    <!-- All Accounts Item -->
+    <!-- All Accounts & Synced Presets -->
+    <div class="sb-presets">
+      <div class="sb-presets-head">
+        <span>PRESETY KONT</span>
+        <button type="button" class="sb-preset-add" onclick={() => (presetDrawerOpen = true)}>
+          ⚙ Zarządzaj
+        </button>
+      </div>
+      <div class="sb-preset-chips">
+        <button
+          type="button"
+          class="preset-chip {activePresetId === 'all' ? 'active' : ''}"
+          onclick={() => applyBuiltinPreset('all')}
+        >
+          Wszystko
+        </button>
+        <button
+          type="button"
+          class="preset-chip {activePresetId === 'no-crypto' ? 'active' : ''}"
+          onclick={() => applyBuiltinPreset('no-crypto')}
+        >
+          Bez krypto
+        </button>
+        {#each presetsList as preset (preset.id)}
+          <button
+            type="button"
+            class="preset-chip {activePresetId === preset.id ? 'active' : ''}"
+            onclick={() => applyUserPreset(preset)}
+          >
+            {preset.name}
+          </button>
+        {/each}
+      </div>
+    </div>
+
     <div class="account-list">
       <button
-        class="account-row all-accounts {filter.accountId === '' ? 'selected' : ''}"
+        class="account-row all-accounts {selectedAccountIds.length === 0 ? 'selected' : ''}"
         onclick={() => {
-          filter.accountId = '';
-          visibleRowLimit = 250;
+          applyBuiltinPreset('all');
           mobileSidebarOpen = false;
         }}
       >
@@ -1796,24 +2080,28 @@
         {#if list.length > 0}
           <div class="acc-group-header">{group.label}</div>
           {#each list as acc (acc.id)}
+            {@const isChecked = selectedAccountIds.length === 0 || selectedAccountIds.includes(acc.id)}
+            {@const isSingleFocused = selectedAccountIds.length === 1 && selectedAccountIds[0] === acc.id}
             <div
-              class="account-row {filter.accountId === acc.id ? 'selected' : ''}"
+              class="account-row {isSingleFocused ? 'selected' : ''}"
               role="button"
               tabindex="0"
-              onclick={() => {
-                filter.accountId = acc.id;
-                activeTab = 'ledger';
-                visibleRowLimit = 250;
-                mobileSidebarOpen = false;
-              }}
+              onclick={() => focusSingleAccount(acc.id)}
               onkeydown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
-                  filter.accountId = acc.id;
-                  activeTab = 'ledger';
-                  mobileSidebarOpen = false;
+                  e.preventDefault();
+                  focusSingleAccount(acc.id);
                 }
               }}
             >
+              <input
+                type="checkbox"
+                class="sb-acc-check"
+                checked={isChecked}
+                title="Włącz/wyłącz konto w aktywnym zakresie"
+                onclick={(e) => e.stopPropagation()}
+                onchange={() => toggleAccountInScope(acc.id)}
+              />
               <div class="acc-main">
                 <div class="acc-title-line">
                   <span class="acc-name">{acc.name}</span>
@@ -1864,19 +2152,26 @@
   <div class="main-area">
     <!-- TOP BAR -->
     <header class="topbar">
-      <button
-        class="btn btn-secondary mobile-only accounts-toggle"
-        onclick={() => (mobileSidebarOpen = true)}
-        title="Konta"
-      >
-        ☰ {filter.accountId ? appState.accounts[filter.accountId]?.name || 'Konta' : 'Konta'}
-      </button>
-      <nav class="nav-tabs">
+      <div class="mobile-brand mobile-only">
+        <span class="mobile-brand-mark">V</span>
+        <strong>VaultTrack</strong>
+        {#if isSyncing}
+          <span class="sync-live-dot" title="Synchronizacja w tle…"></span>
+        {/if}
+      </div>
+
+      <nav class="nav-tabs desktop-only">
+        <button
+          class="nav-tab {activeTab === 'dashboard' ? 'active' : ''}"
+          onclick={() => setActiveTab('dashboard')}
+        >
+          Dashboard
+        </button>
         <button
           class="nav-tab {activeTab === 'ledger' ? 'active' : ''}"
           onclick={() => setActiveTab('ledger')}
         >
-          Księga główna
+          Księga
         </button>
         <button
           class="nav-tab {activeTab === 'analytics' ? 'active' : ''}"
@@ -1894,9 +2189,9 @@
           class="nav-tab {activeTab === 'sync' ? 'active' : ''}"
           onclick={() => setActiveTab('sync')}
         >
-          Sync & MCP
+          Sync & Banki
           {#if derivedGroupId}
-            <span class="sync-pill">ONLINE</span>
+            <span class="sync-pill">{isSyncing ? 'SYNC' : 'ONLINE'}</span>
           {/if}
         </button>
       </nav>
@@ -1906,21 +2201,25 @@
           <span class="status-toast">{statusNotice}</span>
         {/if}
         {#if expiringBankLinks.length > 0}
-          <button class="btn btn-ghost btn-xs text-danger" onclick={() => setActiveTab('sync')}>
-            Zgoda bankowa do odnowienia: {expiringBankLinks.map((l) => l.aspspName).join(', ')}
+          <button
+            class="btn btn-ghost btn-xs text-danger desktop-only"
+            onclick={() => {
+              syncSubTab = 'banks';
+              setActiveTab('sync');
+            }}
+          >
+            Odnów zgodę: {expiringBankLinks.map((l) => l.aspspName).join(', ')}
           </button>
         {/if}
 
-        {#if derivedGroupId}
-          <button
-            class="btn btn-ghost mono"
-            disabled={isSyncing}
-            onclick={handleManualSync}
-            title="Synchronizuj teraz z api.vaulttrack.org"
-          >
-            {isSyncing ? 'Sync...' : '↻ Sync'}
-          </button>
-        {/if}
+        <button
+          class="btn btn-secondary mobile-only"
+          onclick={() => setActiveTab('categories')}
+          title="Kategorie"
+          aria-label="Kategorie"
+        >
+          🏷
+        </button>
 
         <button
           class="btn btn-secondary"
@@ -1930,23 +2229,45 @@
           {theme === 'light' ? '🌙' : '☀️'}<span class="desktop-only">{theme === 'light' ? ' Ciemny' : ' Jasny'}</span>
         </button>
 
-        <button class="btn btn-secondary" onclick={() => openNewAssertDrawer()}>
-          + Assert<span class="desktop-only"> Salda</span>
-        </button>
         <button class="btn btn-primary desktop-only" onclick={openNewTransactionDrawer}>
           + Transakcja
         </button>
       </div>
     </header>
 
-    <button
-      class="fab mobile-only"
-      title="Nowa transakcja"
-      aria-label="Nowa transakcja"
-      onclick={openNewTransactionDrawer}
-    >
-      +
-    </button>
+    <!-- MOBILE GLOBAL PRESET STRIP -->
+    <div class="mobile-preset-strip mobile-only">
+      <button
+        type="button"
+        class="preset-chip {activePresetId === 'all' ? 'active' : ''}"
+        onclick={() => applyBuiltinPreset('all')}
+      >
+        Wszystko
+      </button>
+      <button
+        type="button"
+        class="preset-chip {activePresetId === 'no-crypto' ? 'active' : ''}"
+        onclick={() => applyBuiltinPreset('no-crypto')}
+      >
+        Bez krypto
+      </button>
+      {#each presetsList as preset (preset.id)}
+        <button
+          type="button"
+          class="preset-chip {activePresetId === preset.id ? 'active' : ''}"
+          onclick={() => applyUserPreset(preset)}
+        >
+          {preset.name}
+        </button>
+      {/each}
+      <button
+        type="button"
+        class="preset-chip {activePresetId === 'custom' ? 'active' : ''}"
+        onclick={() => (presetDrawerOpen = true)}
+      >
+        ⚙ {activePresetId === 'custom' ? activePresetLabel : 'Konta'}
+      </button>
+    </div>
 
     {#if loading}
       <div class="empty-state">
@@ -1955,11 +2276,45 @@
           <p>Bazę blokuje inna otwarta karta VaultTrack. Zamknij pozostałe karty, a ta otworzy się sama.</p>
         {/if}
       </div>
+    {:else if activeTab === 'dashboard'}
+      <div class="view-scroll">
+        <DashboardView
+          {scopedNetWorth}
+          {baseCurrency}
+          presetLabel={activePresetLabel}
+          selectedCount={selectedAccountIds.length === 0 ? accountsList.length : selectedAccountIds.length}
+          totalAccountsCount={accountsList.length}
+          activeAccounts={scopedActiveAccounts}
+          hiddenAccounts={scopedHiddenAccounts}
+          failingAsserts={scopedFailingAsserts}
+          expiringBanksLabel={expiringBankLinks.map((l) => l.aspspName || 'Bank')}
+          uncategorizedCount={scopedUncategorizedCount}
+          monthComparison={monthSpendingComparison}
+          recentTransactions={scopedEnrichedTransactions.slice(0, 7)}
+          {bankStatusByAccount}
+          {convertCurrency}
+          onChangeBaseCurrency={(cur) => (baseCurrency = cur)}
+          onOpenPresetPicker={() => (presetDrawerOpen = true)}
+          onSelectAccount={(accId) => focusSingleAccount(accId)}
+          onEditAccount={(acc) => openEditAccountDrawer(acc)}
+          onOpenAssert={(accId) => openNewAssertDrawer(accId)}
+          onOpenTx={(tx) => openEditTransactionDrawer(tx)}
+          onGoLedger={(type) => {
+            if (type === 'uncategorized') filter.type = 'uncategorized';
+            else filter.type = 'all';
+            setActiveTab('ledger');
+          }}
+          onGoAnalytics={() => setActiveTab('analytics')}
+          onGoBanks={() => {
+            syncSubTab = 'banks';
+            setActiveTab('sync');
+          }}
+          onNewAccount={openNewAccountDrawer}
+        />
+      </div>
     {:else if activeTab === 'ledger'}
       <!-- RECONCILIATION DISCREPANCY BANNER -->
-      {@const relevantFailures = filter.accountId
-        ? reconciliation.failingAsserts.filter((f) => f.accountId === filter.accountId)
-        : reconciliation.failingAsserts}
+      {@const relevantFailures = scopedFailingAsserts}
       {#if relevantFailures.length > 0}
         <section class="reconcile-banner">
           <div class="reconcile-header">
@@ -2027,6 +2382,13 @@
           {#if filter.search.trim() && filter.accountId}
             <span class="search-scope-note">Szukam we wszystkich kontach</span>
           {/if}
+
+          <button
+            class="btn btn-secondary"
+            onclick={() => openNewAssertDrawer(selectedAccountIds.length === 1 ? selectedAccountIds[0] : undefined)}
+          >
+            + Assert
+          </button>
 
           <button
             class="btn btn-secondary mobile-only"
@@ -2252,128 +2614,42 @@
         {/if}
       </div>
     {:else if activeTab === 'analytics'}
-      <div class="analytics-grid">
-        <section class="panel analytics-range-panel">
-          <div class="analytics-range-row">
-            <div class="range-field">
-              <label for="an-from">Od</label>
-              <input id="an-from" type="date" class="input date-input" bind:value={filter.dateFrom} />
-            </div>
-            <div class="range-field">
-              <label for="an-to">Do</label>
-              <input id="an-to" type="date" class="input date-input" bind:value={filter.dateTo} />
-            </div>
-            <div class="range-field">
-              <label for="an-group">Grupowanie</label>
-              <select id="an-group" class="input" bind:value={analyticsGrouping}>
-                <option value="auto">Auto</option>
-                <option value="day">Dzień</option>
-                <option value="week">Tydzień</option>
-                <option value="month">Miesiąc</option>
-                <option value="quarter">Kwartał</option>
-                <option value="year">Rok</option>
-              </select>
-            </div>
-            <div class="range-quick">
-              <button class="btn btn-ghost btn-xs" onclick={() => setAnalyticsRange(1)}>Dziś</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => setAnalyticsRange(7)}>7D</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => setAnalyticsRange(30)}>30D</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => setAnalyticsRange(365)}>1R</button>
-              <button class="btn btn-ghost btn-xs" onclick={clearAnalyticsRange}>Wszystko</button>
-              <button
-                class="btn btn-ghost btn-xs"
-                onclick={() => {
-                  clearAnalyticsRange();
-                  analyticsGrouping = 'year';
-                }}
-              >
-                Porównaj lata
-              </button>
-              <button class="btn btn-ghost btn-xs" onclick={reloadFromServer} disabled={isSyncing}>
-                Odśwież z serwera
-              </button>
-            </div>
-            <div class="analytics-range-meta mono">
-              <span>{filter.accountId ? (appState.accounts[filter.accountId]?.name || 'Konto') : 'Wszystkie konta'}</span>
-              <span>
-                {#if filter.dateFrom || filter.dateTo}
-                  {filter.dateFrom || '…'} → {filter.dateTo || '…'}
-                {:else}
-                  cała historia
-                {/if}
-              </span>
-              <span class="range-note">
-                Grupowanie: {analyticsGrouping === 'auto'
-                  ? `Auto → ${groupingLabel(cashflowAnalytics.grouping)}`
-                  : groupingLabel(cashflowAnalytics.grouping)}
-              </span>
-              <span class="range-note">Godzina/6h niedostępne — dane mają tylko datę.</span>
-            </div>
-          </div>
-          <div class="analytics-summary mono">
-            <span>Transakcje: <strong>{analyticsSummary.txCount}</strong></span>
-            <span class="pos">+{formatMoney(cashflowAnalytics.totalIncome, baseCurrency)}</span>
-            <span class="neg">−{formatMoney(cashflowAnalytics.totalExpense, baseCurrency)}</span>
-            <span>
-              Bilans: <strong>{formatMoney(cashflowAnalytics.totalIncome - cashflowAnalytics.totalExpense, baseCurrency, true)}</strong>
-            </span>
-          </div>
-        </section>
-
-        <section class="panel analytics-cashflow-panel">
-          <div class="panel-header">
-            <h2>Przychody i wydatki</h2>
-            <p class="panel-sub">
-              Grupowanie: {analyticsGrouping === 'auto'
-                ? `Auto → ${groupingLabel(cashflowAnalytics.grouping)}`
-                : groupingLabel(cashflowAnalytics.grouping)}.
-              Przychody: {formatMoney(cashflowAnalytics.totalIncome, baseCurrency)},
-              wydatki: {formatMoney(cashflowAnalytics.totalExpense, baseCurrency)},
-              maksimum: {formatMoney(cashflowMax, baseCurrency)}.
-              {#if cashflowAnalytics.truncated}
-                Pokazano ostatnie {cashflowAnalytics.periods.length} okresów.
-              {/if}
-            </p>
-          </div>
-          {#if cashflowAnalytics.periods.length === 0}
-            <p class="panel-sub">Brak transakcji w wybranym zakresie.</p>
-          {:else}
-            <div class="chart-scroll">
-              <div class="chart-columns">
-                {#each cashflowAnalytics.periods as period (period.key)}
-                  <div
-                    class="chart-col"
-                    title="{period.label}: +{formatMoney(period.income, baseCurrency)} / −{formatMoney(period.expense, baseCurrency)}"
-                  >
-                    <div class="chart-bars">
-                      <div
-                        class="chart-bar income"
-                        style="height: {cashflowBarHeight(period.income)}%"
-                      ></div>
-                      <div
-                        class="chart-bar expense"
-                        style="height: {cashflowBarHeight(period.expense)}%"
-                      ></div>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-              <div class="chart-axis">
-                {#each cashflowAnalytics.periods as period, index (period.key)}
-                  <div class="chart-axis-col">
-                    {#if shouldShowChartLabel(index, cashflowAnalytics.periods.length)}
-                      <span class="chart-axis-label">{chartLabel(period.label)}</span>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            </div>
-            <div class="chart-legend">
-              <span><i class="legend-dot income"></i> Przychody</span>
-              <span><i class="legend-dot expense"></i> Wydatki</span>
-            </div>
-          {/if}
-        </section>
+      <div class="view-scroll">
+        <AnalyticsView
+          accounts={accountsList}
+          accountsWithMeta={reconciliation.accountsWithMeta}
+          allTransactions={transactionsList}
+          scopedTransactions={scopedEnrichedTransactions}
+          {selectedAccountIds}
+          presetLabel={activePresetLabel}
+          {baseCurrency}
+          dateFrom={filter.dateFrom}
+          dateTo={filter.dateTo}
+          grouping={analyticsGrouping}
+          {usdRates}
+          history={currencyHistory}
+          {convertCurrency}
+          onSetDateRange={(from, to) => {
+            filter.dateFrom = from;
+            filter.dateTo = to;
+            analyticsGrouping = 'auto';
+          }}
+          onSetGrouping={(g) => (analyticsGrouping = g)}
+          onDrillCategory={(cat) => {
+            if (cat) {
+              filter.category = cat;
+              filter.type = 'all';
+            } else {
+              filter.category = '';
+              filter.type = 'uncategorized';
+            }
+            setActiveTab('ledger');
+          }}
+          onDrillPayee={(payee) => {
+            filter.search = payee;
+            setActiveTab('ledger');
+          }}
+        />
       </div>
     {:else if activeTab === 'categories'}
       <div class="sync-grid">
@@ -2463,253 +2739,122 @@
         </section>
       </div>
     {:else if activeTab === 'sync'}
-      <!-- SYNC, BACKUP, CONNECTORS & MCP COCKPIT -->
-      <div class="sync-grid">
-        <section class="panel">
-          <div class="panel-header">
-            <h2>Klucz Synchronizacji (12 słów BIP39)</h2>
-            <p class="panel-sub">
-              Jeden klucz łączy przeglądarkę, serwer <code>api.vaulttrack.org</code>, konektory bankowe i serwer MCP. Dane są przesyłane jako jawny JSON bez narzutu E2EE.
-            </p>
-          </div>
-
-          <div class="sync-box">
-            <div class="field">
-              <label for="mnemonic-in">Twoje 12 słów (Pairing Phrase)</label>
-              <div class="input-group">
-                <input
-                  id="mnemonic-in"
-                  type="text"
-                  class="input mono"
-                  placeholder="Wpisz lub wygeneruj 12 słów..."
-                  bind:value={mnemonicInput}
-                />
-                <button class="btn btn-secondary" onclick={generateNewMnemonic}>
-                  Generuj 12 słów
-                </button>
-                <button class="btn btn-primary" onclick={savePairingMnemonic}>
-                  Zapisz i Połącz
-                </button>
-              </div>
-            </div>
-
-            {#if derivedGroupId}
-              <div class="group-id-card">
-                <div class="gid-row">
-                  <div>
-                    <div class="gid-label">X-Sync-Group-ID (Klucz dla MCP oraz Konektorów Bankowych / Brain)</div>
-                    <code class="gid-code mono">{derivedGroupId}</code>
-                  </div>
-                  <div class="gid-buttons">
-                    <button
-                      class="btn btn-secondary"
-                      onclick={() => copyText(derivedGroupId, 'X-Sync-Group-ID')}
-                    >
-                      Kopiuj Group ID
-                    </button>
-                    <button class="btn btn-ghost" onclick={disconnectSync}>
-                      Rozłącz
-                    </button>
-                  </div>
-                </div>
-
-                {#if qrDataUrl}
-                  <div class="qr-row">
-                    <img src={qrDataUrl} alt="QR Code" class="qr-img" />
-                    <div class="qr-info">
-                      <div><strong>Device ID:</strong> <code class="mono">{deviceId}</code></div>
-                      <div><strong>Backend API:</strong> <code class="mono">{backendUrl}</code></div>
-                      <div><strong>Zdarzeń w IndexedDB:</strong> <span class="mono">{eventCount}</span></div>
-                      {#if lastSyncText}
-                        <div><strong>Ostatnia synchronizacja:</strong> <span class="mono">{lastSyncText}</span></div>
-                      {/if}
-                    </div>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          </div>
-
-          <div class="backup-actions-box">
-            <h3>Kopie zapasowe i Snapshot (Local-First)</h3>
-            <div class="btn-row">
-              {#if derivedGroupId}
-                <button class="btn btn-secondary" onclick={reloadFromServer} disabled={isSyncing}>
-                  Odśwież z serwera
-                </button>
-              {/if}
-              <label class="btn btn-secondary file-label">
-                Wgraj dowolny plik .json
-                <input type="file" accept=".json" hidden onchange={handleBackupFileUpload} />
-              </label>
-              <button class="btn btn-secondary" onclick={exportBackupJson}>
-                Eksportuj JSON Backup
-              </button>
-              <button
-                class="btn btn-ghost"
-                onclick={async () => {
-                  if (confirm('Wyczyścić lokalną bazę IndexedDB w przeglądarce?')) {
-                    appState = await clearAllLocalData();
-                    eventCount = 0;
-                    notify('Wyczyszczono lokalną bazę IndexedDB');
-                  }
-                }}
-              >
-                Wyczyść IndexedDB
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <h2>Architektura Konektorów & MCP (Status)</h2>
-            <p class="panel-sub">
-              Backend utrzymuje zmaterializowane tabele SQL (<code>accounts</code>, <code>transactions</code>, <code>categories</code>, <code>projects</code>, <code>asserts</code>) i strumieniuje zmiany do przeglądarki.
-            </p>
-          </div>
-
-          <div class="connector-cards">
-            <div class="conn-card">
-              <div class="conn-title">
-                <span class="conn-dot active"></span>
-                <strong>Backend SQL Materializer</strong>
-              </div>
-              <p>
-                Każdy <code>POST /api/sync/push</code> oraz <code>POST /api/sync/import-backup</code> zapisuje rekordy bezpośrednio w tabelach relacyjnych SQLite/Turso.
-              </p>
-            </div>
-
-            <div class="conn-card">
-              <div class="conn-title">
-                <span class="conn-dot {agentKeys.length > 0 ? 'active' : 'ready'}"></span>
-                <strong>Agenci AI (MCP)</strong>
-              </div>
-              <p>
-                Klucz daje agentowi dostęp tylko do Twoich danych. Możesz go odwołać w każdej chwili, bez zmiany 12 słów.
-              </p>
-              {#if derivedGroupId}
-                {#each agentKeys as key (key.id)}
-                  <div class="connector-run">
-                    <span class="conn-dot active"></span>
-                    <span>
-                      <strong>{key.name}</strong> · {key.scope === 'full' ? 'pełny dostęp' : 'tylko odczyt'} ·
-                      <code>{key.prefix}…</code> ·
-                      {key.lastUsedAt ? `użyty ${new Date(key.lastUsedAt).toLocaleString('pl-PL')}` : 'nieużyty'} ·
-                      {#if key.expiresAt === null}bezterminowy{:else if key.expiresAt < Date.now()}<strong>wygasł</strong>{:else}ważny do {new Date(key.expiresAt).toLocaleDateString('pl-PL')}{/if}
-                    </span>
-                    <button class="btn btn-ghost btn-xs" onclick={() => revokeAgentKey(key)}>Odwołaj</button>
-                  </div>
-                {/each}
-                <form class="agent-key-form" onsubmit={createAgentKey}>
-                  <input class="input" aria-label="Nazwa agenta" maxlength="60" required bind:value={agentKeyName} />
-                  <select class="input" aria-label="Zakres dostępu" bind:value={agentKeyScope}>
-                    <option value="full">Pełny dostęp</option>
-                    <option value="read">Tylko odczyt</option>
-                  </select>
-                  <select class="input" aria-label="Ważność klucza" bind:value={agentKeyDays}>
-                    <option value={null}>Bezterminowo</option>
-                    <option value={30}>30 dni</option>
-                    <option value={90}>90 dni</option>
-                    <option value={365}>Rok</option>
-                  </select>
-                  <button class="btn btn-secondary btn-xs" type="submit" disabled={agentKeyBusy}>Utwórz klucz</button>
-                </form>
-                {#if newAgentCommand}
-                  <p>Skopiuj teraz, klucz nie pokaże się drugi raz:</p>
-                  <code class="agent-command mono">{newAgentCommand}</code>
-                  <button class="btn btn-secondary btn-xs" onclick={copyAgentCommand}>Kopiuj</button>
-                {/if}
-              {:else}
-                <p>Najpierw podłącz klucz synchronizacji.</p>
-              {/if}
-            </div>
-
-            <div class="conn-card">
-              <div class="conn-title">
-                <span class="conn-dot {connectorStatus.length > 0 ? 'active' : 'ready'}"></span>
-                <strong>Konektory bankowe</strong>
-                <button class="btn btn-ghost btn-xs" onclick={refreshConnectorStatus}>
-                  Odśwież
-                </button>
-              </div>
-              {#if bankLinksByAccount.length > 0}
-                <div class="bank-links">
-                  {#each bankLinksByAccount as link (link.id)}
-                    {@const days = link.expiresAt ? Math.ceil((link.expiresAt - Date.now()) / DAY) : null}
-                    <div class="connector-run">
-                      <span class="conn-dot {link.status === 'authorized' && (days ?? 99) > 7 ? 'active' : 'error'}"></span>
-                      <strong>{link.aspspName}</strong>
-                      <span>{appState.accounts[link.vaulttrackAccountId ?? '']?.name ?? link.vaulttrackAccountId}</span>
-                      <span class="muted">
-                        {#if link.status === 'authorized' && days !== null}
-                          {days > 0 ? `zgoda jeszcze ${days} dni` : 'zgoda wygasła'}
-                        {:else}
-                          {link.status === 'pending'
-                            ? 'czeka na logowanie w banku'
-                            : link.status === 'error'
-                              ? `logowanie nieudane (${link.error ?? 'błąd banku'}) — następna próba jako ${link.psuType === 'business' ? 'konto osobiste' : 'konto firmowe'}`
-                              : 'zgoda wygasła'}
-                        {/if}
-                        {#if link.status === 'authorized' && !link.providerAccountId}
-                          {#if link.accounts.length === 0}
-                            · zgoda działa, ale lista kont jest pusta: dodaj ten rachunek w panelu
-                            <a href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener">Enable Banking</a>
-                            (Link accounts), potem kliknij „Synchronizuj banki”
-                          {:else}
-                            · bank udostępnił inne rachunki, tego nie ma wśród nich
-                          {/if}
-                        {:else if link.providerAccountId}
-                          {@const bankAccount = link.accounts.find((a) => a.uid === link.providerAccountId)}
-                          · rachunek {bankAccount?.iban ? `…${bankAccount.iban.slice(-4)}` : bankAccount?.name ?? '?'}
-                        {/if}
-                      </span>
-                      <button class="btn btn-ghost btn-xs" disabled={bankBusy !== null} onclick={() => renewBankLink(link)}>
-                        Odnów zgodę
-                      </button>
-                    </div>
-                  {/each}
-                  <button class="btn btn-xs" disabled={bankBusy !== null} onclick={syncBankLinks}>
-                    {bankBusy === 'sync' ? 'Synchronizuję…' : 'Synchronizuj banki'}
-                  </button>
-                </div>
-              {/if}
-              {#if connectorStatusError}
-                <p class="text-danger">Błąd statusu: {connectorStatusError}</p>
-              {:else if connectorStatus.length === 0}
-                <p>
-                  Brak przebiegów. Uruchom <code>import:millennium</code> z 12 słowami, żeby
-                  zaciągnąć świeży wyciąg i wystawić assert salda.
-                </p>
-              {:else}
-                {#each connectorStatus as connector}
-                  <div class="connector-run">
-                    <span class="conn-dot {connector.status === 'ok' ? 'active' : 'error'}"></span>
-                    <strong>{connector.source}</strong>
-                    <span class="mono">+{connector.imported} / {connector.skipped} skip</span>
-                    <span class="muted">{new Date(connector.startedAt).toLocaleString('pl-PL')}</span>
-                  </div>
-                {/each}
-              {/if}
-            </div>
-          </div>
-
-          <div class="logs-box">
-            <h4>Logi synchronizacji</h4>
-            <div class="logs-scroll mono">
-              {#if syncLogs.length === 0}
-                <div class="muted">Brak logów w tej sesji.</div>
-              {:else}
-                {#each syncLogs as l}
-                  <div>{l}</div>
-                {/each}
-              {/if}
-            </div>
-          </div>
-        </section>
+      <div class="view-scroll">
+        <SyncView
+          activeSubTab={syncSubTab}
+          {derivedGroupId}
+          {deviceId}
+          {backendUrl}
+          {eventCount}
+          {lastSyncText}
+          {isSyncing}
+          {mnemonicInput}
+          {savedMnemonic}
+          {qrDataUrl}
+          {bankLinks}
+          {bankLinksByAccount}
+          accountsById={accountsMetaById}
+          {bankBusy}
+          {connectorStatus}
+          {connectorStatusError}
+          {agentKeys}
+          {agentKeyName}
+          {agentKeyScope}
+          {agentKeyDays}
+          {agentKeyBusy}
+          {newAgentCommand}
+          {syncLogs}
+          onChangeSubTab={(t) => (syncSubTab = t)}
+          onMnemonicInput={(v) => (mnemonicInput = v)}
+          onGenerateMnemonic={generateNewMnemonic}
+          onSavePairing={savePairingMnemonic}
+          onDisconnect={disconnectSync}
+          onCopyText={copyText}
+          onManualSync={handleManualSync}
+          onReloadFromServer={reloadFromServer}
+          onRefreshConnectors={refreshConnectorStatus}
+          onSyncBankLinks={(id) => syncBankLinks(id)}
+          onRenewBankLink={renewBankLink}
+          onUnmapBankLink={unmapBankLink}
+          onCreateAgentKey={createAgentKey}
+          onRevokeAgentKey={revokeAgentKey}
+          onCopyAgentCommand={copyAgentCommand}
+          onAgentKeyNameChange={(v) => (agentKeyName = v)}
+          onAgentKeyScopeChange={(v) => (agentKeyScope = v)}
+          onAgentKeyDaysChange={(v) => (agentKeyDays = v)}
+          onExportBackup={exportBackupJson}
+          onImportBackupFile={handleBackupFileUpload}
+          onClearIndexedDB={async () => {
+            if (confirm('Wyczyścić lokalną bazę IndexedDB w przeglądarce?')) {
+              appState = await clearAllLocalData();
+              eventCount = 0;
+              notify('Wyczyszczono lokalną bazę IndexedDB');
+            }
+          }}
+        />
       </div>
     {/if}
   </div>
+
+  <!-- MOBILE FLOATING NEOBANK BOTTOM NAV -->
+  <nav class="mobile-bottom-nav mobile-only" aria-label="Nawigacja główna">
+    <button
+      type="button"
+      class="mnav-item {activeTab === 'dashboard' ? 'active' : ''}"
+      onclick={() => setActiveTab('dashboard')}
+    >
+      <span class="mnav-ico">⌂</span>
+      <span>Start</span>
+    </button>
+    <button
+      type="button"
+      class="mnav-item {activeTab === 'ledger' ? 'active' : ''}"
+      onclick={() => setActiveTab('ledger')}
+    >
+      <span class="mnav-ico">☰</span>
+      <span>Księga</span>
+    </button>
+    <button
+      type="button"
+      class="mnav-add"
+      title="Nowa transakcja / Transfer / Paragon"
+      aria-label="Dodaj transakcję"
+      onclick={openNewTransactionDrawer}
+    >
+      +
+    </button>
+    <button
+      type="button"
+      class="mnav-item {activeTab === 'analytics' ? 'active' : ''}"
+      onclick={() => setActiveTab('analytics')}
+    >
+      <span class="mnav-ico">◔</span>
+      <span>Analityka</span>
+    </button>
+    <button
+      type="button"
+      class="mnav-item {activeTab === 'sync' ? 'active' : ''}"
+      onclick={() => setActiveTab('sync')}
+    >
+      <span class="mnav-ico">⇄</span>
+      <span>Sync</span>
+    </button>
+  </nav>
+
+  {#if presetDrawerOpen}
+    <PresetDrawer
+      accounts={reconciliation.accountsWithMeta}
+      presets={presetsList}
+      {activePresetId}
+      {selectedAccountIds}
+      onSelectBuiltin={applyBuiltinPreset}
+      onSelectPreset={applyUserPreset}
+      onToggleAccount={toggleAccountInScope}
+      onSavePreset={saveAccountPreset}
+      onDeletePreset={deleteAccountPreset}
+      onClose={() => (presetDrawerOpen = false)}
+    />
+  {/if}
 
   <!-- SLIDE-OVER DRAWER FOR EDITING TRANSACTIONS, ACCOUNTS, ASSERTS -->
   {#if activeDrawer}
@@ -4816,6 +4961,228 @@
     }
     .drawer-panel .input {
       font-size: 16px; /* prevents iOS zoom on focus */
+    }
+  }
+
+  /* ===== NEOBANK CARDS REDESIGN ADDITIONS ===== */
+  .view-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .sb-presets {
+    padding: 10px 12px 6px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sb-presets-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+  .sb-preset-add {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent-primary);
+    padding: 2px 6px;
+    border-radius: 8px;
+  }
+  .sb-preset-add:hover {
+    background: var(--accent-primary-bg);
+  }
+  .sb-preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .preset-chip {
+    padding: 5px 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .preset-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .preset-chip.active {
+    background: var(--accent-primary);
+    color: var(--accent-primary-fg);
+  }
+
+  .sb-acc-check {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent-primary);
+    flex-shrink: 0;
+    margin-right: 4px;
+    cursor: pointer;
+  }
+
+  .mobile-brand {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+  }
+  .mobile-brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 9px;
+    background: var(--hero-gradient);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-weight: 900;
+    font-size: 13px;
+  }
+  .sync-live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--accent-primary);
+    animation: pulseDot 1.2s ease-in-out infinite;
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 1; }
+  }
+
+  .mobile-preset-strip {
+    display: none;
+  }
+
+  .mobile-bottom-nav {
+    display: none;
+  }
+
+  /* Soften cards & drawers to match Neobank Cards */
+  .net-worth-panel {
+    background: var(--hero-gradient);
+    color: #ffffff;
+    border-radius: 18px;
+    margin: 10px 12px;
+    border: none;
+    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.22);
+  }
+  .net-worth-panel .nw-label,
+  .net-worth-panel .nw-meta,
+  .net-worth-panel .nw-subvalue,
+  .net-worth-panel .nw-eye {
+    color: rgba(255, 255, 255, 0.85);
+  }
+  .net-worth-panel .nw-value {
+    color: #ffffff;
+  }
+  .net-worth-panel .currency-select {
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.25);
+    border-radius: 10px;
+  }
+  .net-worth-panel .currency-select option {
+    color: #0f172a;
+    background: #ffffff;
+  }
+
+  .panel {
+    border-radius: var(--radius-card);
+    box-shadow: var(--card-shadow);
+  }
+  .btn {
+    border-radius: var(--radius-btn);
+  }
+  .drawer-panel {
+    border-radius: 24px 0 0 24px;
+  }
+
+  @media (max-width: 768px) {
+    .view-scroll {
+      flex: none;
+      overflow: visible;
+    }
+    .mobile-brand {
+      display: inline-flex;
+    }
+    .topbar {
+      flex-wrap: nowrap;
+      justify-content: space-between;
+      padding: 10px 14px;
+    }
+    .mobile-preset-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      scrollbar-width: none;
+      max-width: 100vw;
+    }
+    .mobile-preset-strip::-webkit-scrollbar {
+      display: none;
+    }
+    .mobile-bottom-nav {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto 1fr 1fr;
+      align-items: center;
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      z-index: 42;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 26px;
+      padding: 6px 8px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+    }
+    .mnav-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      padding: 4px 2px;
+      color: var(--text-muted);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .mnav-item.active {
+      color: var(--accent-primary);
+    }
+    .mnav-ico {
+      font-size: 18px;
+      line-height: 1.1;
+    }
+    .mnav-add {
+      width: 48px;
+      height: 48px;
+      border-radius: 99px;
+      background: var(--hero-gradient);
+      color: #ffffff;
+      font-size: 26px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      margin: -18px 4px 0;
+      box-shadow: 0 8px 20px rgba(79, 70, 229, 0.38);
+    }
+    .drawer-panel {
+      border-radius: 24px 24px 0 0;
     }
   }
 </style>

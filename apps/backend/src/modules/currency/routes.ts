@@ -2,6 +2,13 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import cron from 'node-cron';
 import { currencyService } from './service';
+import {
+    backfillMonthlyFxRates,
+    getCurrencyHistory,
+    seedHistoricalBenchmarks,
+    syncDailyBenchmarks,
+    syncMonthlyBenchmarks,
+} from './benchmarks';
 
 const CurrencyQuerySchema = z.object({
     base: z.string().default('USD'), // Default to USD as we store relative to USD
@@ -9,18 +16,44 @@ const CurrencyQuerySchema = z.object({
 });
 
 export async function currencyRoutes(server: FastifyInstance) {
-    // Schedule Daily Update at Midnight UTC
+    // Seed baseline 2013-2026 benchmarks on startup (idempotent, instant, offline-safe).
+    void seedHistoricalBenchmarks().catch((err) => server.log.error(err, 'Benchmark seed failed'));
+
+    // Schedule Daily Update at Midnight UTC: FX + crypto + NBP gold + BTC_PLN.
     cron.schedule('0 0 * * *', async () => {
-        server.log.info('Running Daily Exchange Rate Sync...');
+        server.log.info('Running Daily Exchange Rate & Benchmark Sync...');
         await currencyService.fetchAndStoreRates();
+        await syncDailyBenchmarks();
     });
 
-    // Optional: Run on startup if dev or empty? 
-    // Let's create an endpoint to force sync for now.
+    // Schedule Monthly Update on 1st and 18th (after GUS/Eurostat CPI and semi-annual Big Mac updates).
+    cron.schedule('15 3 1,18 * *', async () => {
+        server.log.info('Running Monthly Macro Benchmark Sync...');
+        await syncMonthlyBenchmarks();
+        await backfillMonthlyFxRates();
+    });
 
-    server.post('/rates/sync', async (request, reply) => {
+    server.post('/rates/sync', async () => {
         await currencyService.fetchAndStoreRates();
+        await syncDailyBenchmarks();
         return { success: true };
+    });
+
+    server.post('/benchmarks/sync', async () => {
+        const seeded = await seedHistoricalBenchmarks();
+        const fx = await backfillMonthlyFxRates();
+        const daily = await syncDailyBenchmarks();
+        const monthly = await syncMonthlyBenchmarks();
+        return { success: true, seeded, fx, daily, monthly };
+    });
+
+    server.get('/history', async (_request, reply) => {
+        try {
+            return await getCurrencyHistory();
+        } catch (error) {
+            server.log.error(error);
+            return reply.code(502).send({ error: 'Failed to load currency & benchmark history' });
+        }
     });
 
     server.get(

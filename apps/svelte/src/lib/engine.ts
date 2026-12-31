@@ -265,13 +265,19 @@ export function buildLedgerTimeline(
   for (const c of categories) categoryColorMap.set(c.category, c.color);
 
   const searchLower = normalizeSearchText(filter.search);
+  const selectedAccounts =
+    filter.accountIds && filter.accountIds.length > 0 ? new Set(filter.accountIds) : null;
 
   const items: TimelineItem[] = [];
 
   for (const tx of transactions) {
-    // A text query is a global search: it deliberately spans all accounts so
-    // a merchant in a different account is still findable.
-    if (filter.accountId && !searchLower && tx.accountId !== filter.accountId) continue;
+    // Multi-select preset filter scopes all views (unless empty -> all accounts).
+    // Legacy single accountId keeps global text search behavior when no multi-select is active.
+    if (selectedAccounts) {
+      if (!selectedAccounts.has(tx.accountId)) continue;
+    } else if (filter.accountId && !searchLower && tx.accountId !== filter.accountId) {
+      continue;
+    }
     if (filter.dateFrom && tx.date < filter.dateFrom) continue;
     if (filter.dateTo && tx.date > filter.dateTo) continue;
 
@@ -340,7 +346,11 @@ export function buildLedgerTimeline(
 
   if (showAsserts) {
     for (const a of asserts) {
-      if (filter.accountId && a.accountId !== filter.accountId) continue;
+      if (selectedAccounts) {
+        if (!selectedAccounts.has(a.accountId)) continue;
+      } else if (filter.accountId && a.accountId !== filter.accountId) {
+        continue;
+      }
       if (filter.dateFrom && a.date < filter.dateFrom) continue;
       if (filter.dateTo && a.date > filter.dateTo) continue;
 

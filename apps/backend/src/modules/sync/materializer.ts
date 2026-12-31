@@ -325,6 +325,39 @@ export function buildEventMaterializeStatements(groupId: string, rawEvents: any[
                 });
                 break;
             }
+
+            case 'PRESET_CREATED':
+            case 'PRESET_UPDATED': {
+                if (!payload.id) break;
+                statements.push({
+                    sql: `INSERT INTO presets (
+                            group_id, id, name, "order", data_json, updated_at
+                          ) VALUES (?, ?, ?, ?, ?, ?)
+                          ON CONFLICT(group_id, id) DO UPDATE SET
+                            name = excluded.name,
+                            "order" = excluded."order",
+                            data_json = excluded.data_json,
+                            updated_at = excluded.updated_at`,
+                    args: [
+                        groupId,
+                        String(payload.id),
+                        String(payload.name ?? ''),
+                        Number(payload.order ?? 0),
+                        JSON.stringify(payload),
+                        timestamp,
+                    ],
+                });
+                break;
+            }
+
+            case 'PRESET_DELETED': {
+                if (!payload.id) break;
+                statements.push({
+                    sql: `DELETE FROM presets WHERE group_id = ? AND id = ?`,
+                    args: [groupId, String(payload.id)],
+                });
+                break;
+            }
         }
     }
 
@@ -350,12 +383,13 @@ export async function getMaterializedSnapshot(db: Client, groupId: string) {
         sql: `SELECT MAX(rowid) as max_row, MAX(timestamp) as max_ts FROM events WHERE group_id = ?`,
         args: [groupId],
     });
-    const [accRes, txRes, catRes, projRes, assertRes] = await Promise.all([
+    const [accRes, txRes, catRes, projRes, assertRes, presetRes] = await Promise.all([
         db.execute({ sql: `SELECT data_json, "order" FROM accounts WHERE group_id = ? ORDER BY "order" ASC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM transactions WHERE group_id = ? ORDER BY date DESC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM categories WHERE group_id = ? ORDER BY "order" ASC`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM projects WHERE group_id = ?`, args: [groupId] }),
         db.execute({ sql: `SELECT data_json FROM asserts WHERE group_id = ? ORDER BY date DESC`, args: [groupId] }),
+        db.execute({ sql: `SELECT data_json FROM presets WHERE group_id = ? ORDER BY "order" ASC`, args: [groupId] }).catch(() => ({ rows: [] })),
     ]);
 
     const accounts = accRes.rows.map((r: any) => {
@@ -367,6 +401,7 @@ export async function getMaterializedSnapshot(db: Client, groupId: string) {
     const categories = catRes.rows.map((r: any) => JSON.parse(r.data_json as string));
     const projects = projRes.rows.map((r: any) => JSON.parse(r.data_json as string));
     const asserts = assertRes.rows.map((r: any) => JSON.parse(r.data_json as string));
+    const presets = presetRes.rows.map((r: any) => JSON.parse(r.data_json as string));
     const timestamp = Number(cursorRes.rows[0]?.max_ts || 0);
     const cursor = Number(cursorRes.rows[0]?.max_row || 0);
 
@@ -376,6 +411,7 @@ export async function getMaterializedSnapshot(db: Client, groupId: string) {
         categories,
         projects,
         asserts,
+        presets,
         timestamp,
         /** the last event the snapshot contains; pull continues after it */
         cursor,
@@ -442,6 +478,7 @@ export async function importBackupToGroup(
         categories?: any[];
         projects?: any[];
         asserts?: any[];
+        presets?: any[];
     },
     deviceId = 'backup-import'
 ): Promise<{ eventsCount: number }> {
@@ -500,6 +537,17 @@ export async function importBackupToGroup(
             counter: counter++,
             timestamp,
             type: 'ASSERT_CREATED',
+            payload: item,
+        });
+    }
+
+    for (const item of backup.presets || []) {
+        events.push({
+            eventId: `${deviceId}:migration:preset:${hashEntityId(item.id)}`,
+            deviceId,
+            counter: counter++,
+            timestamp,
+            type: 'PRESET_CREATED',
             payload: item,
         });
     }

@@ -1,0 +1,819 @@
+<script lang="ts">
+  import { formatMoney, type ComputedAccountWithMeta } from '../lib/engine';
+  import type { MonthSpendingComparison } from '../lib/analytics';
+  import type { Currency, EnrichedTransaction, FailingAssert } from '../lib/types';
+
+  interface BankStatusInfo {
+    status: string;
+    daysLeft: number | null;
+    lastSyncAt: number | null;
+    aspspName: string | null;
+  }
+
+  interface Props {
+    scopedNetWorth: number;
+    baseCurrency: Currency;
+    presetLabel: string;
+    selectedCount: number;
+    totalAccountsCount: number;
+    activeAccounts: ComputedAccountWithMeta[];
+    hiddenAccounts: ComputedAccountWithMeta[];
+    failingAsserts: FailingAssert[];
+    expiringBanksLabel: string[];
+    uncategorizedCount: number;
+    monthComparison: MonthSpendingComparison;
+    recentTransactions: EnrichedTransaction[];
+    bankStatusByAccount: Map<string, BankStatusInfo>;
+    convertCurrency: (amount: number, from: Currency, to: Currency) => number;
+    onChangeBaseCurrency: (cur: Currency) => void;
+    onOpenPresetPicker: () => void;
+    onSelectAccount: (accId: string) => void;
+    onEditAccount: (acc: ComputedAccountWithMeta) => void;
+    onOpenAssert: (accId?: string) => void;
+    onOpenTx: (tx: EnrichedTransaction) => void;
+    onGoLedger: (filterType?: 'all' | 'uncategorized') => void;
+    onGoAnalytics: () => void;
+    onGoBanks: () => void;
+    onNewAccount: () => void;
+  }
+
+  let {
+    scopedNetWorth,
+    baseCurrency,
+    presetLabel,
+    selectedCount,
+    totalAccountsCount,
+    activeAccounts,
+    hiddenAccounts,
+    failingAsserts,
+    expiringBanksLabel,
+    uncategorizedCount,
+    monthComparison,
+    recentTransactions,
+    bankStatusByAccount,
+    convertCurrency,
+    onChangeBaseCurrency,
+    onOpenPresetPicker,
+    onSelectAccount,
+    onEditAccount,
+    onOpenAssert,
+    onOpenTx,
+    onGoLedger,
+    onGoAnalytics,
+    onGoBanks,
+    onNewAccount,
+  }: Props = $props();
+
+  let showHidden = $state(false);
+
+  const AVATAR_COLORS = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#ea580c'];
+  function avatarColor(name: string): string {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length]!;
+  }
+
+  function avatarInitial(acc: ComputedAccountWithMeta): string {
+    if (acc.type === 'Cash') return '💵';
+    if (acc.currency === 'BTC') return '₿';
+    if (acc.currency === 'ETH') return 'Ξ';
+    return (acc.name.trim()[0] || '?').toUpperCase();
+  }
+
+  function relativeSync(ts: number | null): string {
+    if (!ts) return 'ręczne';
+    const mins = Math.max(0, Math.round((Date.now() - ts) / 60_000));
+    if (mins < 60) return `${mins} min temu`;
+    const hours = Math.round(mins / 60);
+    if (hours < 24) return `${hours} godz. temu`;
+    return `${Math.round(hours / 24)} dni temu`;
+  }
+
+  let maxSpendBar = $derived(
+    Math.max(monthComparison.current, monthComparison.previous, monthComparison.avg6m, 1),
+  );
+</script>
+
+<div class="dash-root">
+  <!-- HERO NET WORTH CARD (Neobank gradient on both Mobile and Desktop) -->
+  <section class="hero-card">
+    <div class="hero-top">
+      <div class="hero-left">
+        <button type="button" class="hero-scope-pill" onclick={onOpenPresetPicker}>
+          <span>{presetLabel}</span>
+          <span class="mono scope-count">{selectedCount}/{totalAccountsCount}</span>
+          <span>▾</span>
+        </button>
+        <div class="hero-value mono">{formatMoney(scopedNetWorth, baseCurrency)}</div>
+      </div>
+      <div class="cur-toggle" role="group" aria-label="Waluta bazowa">
+        {#each ['PLN', 'EUR', 'USD'] as cur}
+          <button
+            type="button"
+            class:active={baseCurrency === cur}
+            onclick={() => onChangeBaseCurrency(cur as Currency)}
+          >
+            {cur}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <div class="hero-footer">
+      {#if monthComparison.deltaVsAvgPct !== null}
+        <span class="hero-delta mono">
+          {monthComparison.deltaVsAvgPct <= 0
+            ? `↓ ${Math.abs(monthComparison.deltaVsAvgPct)}% vs śr. 6m`
+            : `↑ +${monthComparison.deltaVsAvgPct}% vs śr. 6m`}
+        </span>
+      {/if}
+      <span class="hero-meta-text">
+        Wydatki ({monthComparison.currentMonth}):
+        <strong class="mono">{formatMoney(monthComparison.current, baseCurrency)}</strong>
+      </span>
+    </div>
+  </section>
+
+  <!-- ALERTS STRIP -->
+  {#if failingAsserts.length > 0 || expiringBanksLabel.length > 0 || uncategorizedCount > 0}
+    <section class="alerts-strip">
+      {#if failingAsserts.length > 0}
+        <button type="button" class="alert-chip danger" onclick={() => onGoLedger('all')}>
+          <span>⚠ Niezgodności sald (Asserts): <strong>{failingAsserts.length}</strong></span>
+          <span>Napraw ›</span>
+        </button>
+      {/if}
+      {#if expiringBanksLabel.length > 0}
+        <button type="button" class="alert-chip danger" onclick={onGoBanks}>
+          <span>🏦 Zgoda do odnowienia: <strong>{expiringBanksLabel.join(', ')}</strong></span>
+          <span>Odnów ›</span>
+        </button>
+      {/if}
+      {#if uncategorizedCount > 0}
+        <button type="button" class="alert-chip warn" onclick={() => onGoLedger('uncategorized')}>
+          <span>🏷 Bez kategorii: <strong>{uncategorizedCount}</strong></span>
+          <span>Przypisz ›</span>
+        </button>
+      {/if}
+    </section>
+  {/if}
+
+  <div class="dash-grid">
+    <!-- ACTIVE ACCOUNTS -->
+    <section class="neo-card">
+      <div class="card-head">
+        <div>
+          <h2>Konta ({activeAccounts.length})</h2>
+          <p class="card-sub">Tapnij konto, aby otworzyć jego księgę</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="neo-btn-xs" onclick={() => onOpenAssert()}>+ Assert</button>
+          <button type="button" class="neo-btn-xs" onclick={onNewAccount}>+ Konto</button>
+        </div>
+      </div>
+
+      <div class="acc-cards">
+        {#each activeAccounts as acc (acc.id)}
+          {@const bank = bankStatusByAccount.get(acc.id)}
+          {@const col = avatarColor(acc.name)}
+          <div
+            class="acc-card"
+            role="button"
+            tabindex="0"
+            onclick={() => onSelectAccount(acc.id)}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectAccount(acc.id);
+              }
+            }}
+          >
+            <div class="acc-left">
+              <div class="acc-avatar" style="background:{col}1a; color:{col};">
+                {avatarInitial(acc)}
+              </div>
+              <div class="acc-info">
+                <div class="acc-name">
+                  <span>{acc.name}</span>
+                  {#if acc.failedAssertsCount > 0}
+                    <span class="mini-pill err">!{acc.failedAssertsCount}</span>
+                  {/if}
+                </div>
+                <div class="acc-sub">
+                  <span
+                    class="status-dot {bank
+                      ? bank.status === 'authorized' && (bank.daysLeft ?? 99) > 7
+                        ? 'ok'
+                        : 'warn'
+                      : 'off'}"
+                  ></span>
+                  <span>{bank ? `${bank.aspspName || 'Bank'} · ${relativeSync(bank.lastSyncAt)}` : acc.type}</span>
+                  {#if acc.lastAssertDate}
+                    <span class="mono">· ✓ {acc.lastAssertDate.slice(5)}</span>
+                  {/if}
+                </div>
+              </div>
+            </div>
+
+            <div class="acc-right">
+              <div class="acc-bal mono">{formatMoney(acc.balance, acc.currency)}</div>
+              {#if acc.currency !== baseCurrency}
+                <div class="acc-conv mono">
+                  ≈ {formatMoney(convertCurrency(acc.balance, acc.currency, baseCurrency), baseCurrency)}
+                </div>
+              {/if}
+            </div>
+
+            <button
+              type="button"
+              class="acc-edit-btn"
+              title="Edytuj konto"
+              onclick={(e) => {
+                e.stopPropagation();
+                onEditAccount(acc);
+              }}
+            >
+              ⋯
+            </button>
+          </div>
+        {/each}
+      </div>
+
+      {#if hiddenAccounts.length > 0}
+        <button
+          type="button"
+          class="hidden-toggle"
+          onclick={() => (showHidden = !showHidden)}
+        >
+          {showHidden ? '▾' : '▸'} Ukryte / Zamknięte ({hiddenAccounts.length}) · wliczane do historii
+        </button>
+        {#if showHidden}
+          <div class="acc-cards hidden-list">
+            {#each hiddenAccounts as acc (acc.id)}
+              <div
+                class="acc-card muted-card"
+                role="button"
+                tabindex="0"
+                onclick={() => onSelectAccount(acc.id)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectAccount(acc.id);
+                  }
+                }}
+              >
+                <div class="acc-left">
+                  <div class="acc-avatar muted-av">{avatarInitial(acc)}</div>
+                  <div class="acc-info">
+                    <div class="acc-name">{acc.name}</div>
+                    <div class="acc-sub">
+                      <span>Ukryte / zamknięte</span>
+                      {#if acc.lastAssertDate}
+                        <span class="mono">· ✓ {acc.lastAssertDate}</span>
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+                <div class="acc-right">
+                  <div class="acc-bal mono">{formatMoney(acc.balance, acc.currency)}</div>
+                </div>
+                <button
+                  type="button"
+                  class="acc-edit-btn"
+                  title="Edytuj konto"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onEditAccount(acc);
+                  }}
+                >
+                  ⋯
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </section>
+
+    <div class="dash-right-col">
+      <!-- MINI-CHART: CURRENT MONTH SPENDING VS PREV & AVG -->
+      <section class="neo-card">
+        <div class="card-head">
+          <div>
+            <h2>Wydatki miesiąca</h2>
+            <p class="card-sub">Bieżący vs poprzedni i średnia 6 mies.</p>
+          </div>
+          <button type="button" class="neo-btn-xs accent" onclick={onGoAnalytics}>
+            Analityka ›
+          </button>
+        </div>
+
+        <div class="spend-bars">
+          {#each [
+            { label: `Bieżący (${monthComparison.currentMonth})`, value: monthComparison.current, color: 'var(--accent-primary)' },
+            { label: `Poprzedni (${monthComparison.previousMonth})`, value: monthComparison.previous, color: 'var(--text-muted)' },
+            { label: 'Średnia 6 mies.', value: monthComparison.avg6m, color: 'var(--warning)' },
+          ] as row}
+            <div class="spend-row">
+              <div class="spend-row-top">
+                <span>{row.label}</span>
+                <strong class="mono">{formatMoney(row.value, baseCurrency)}</strong>
+              </div>
+              <div class="bar-track">
+                <div
+                  class="bar-fill"
+                  style="width:{Math.min(100, Math.round((row.value / maxSpendBar) * 100))}%; background:{row.color};"
+                ></div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
+
+      <!-- RECENT TRANSACTIONS -->
+      <section class="neo-card">
+        <div class="card-head">
+          <div>
+            <h2>Ostatnie operacje</h2>
+            <p class="card-sub">Tapnij, aby edytować lub zobaczyć szczegóły</p>
+          </div>
+          <button type="button" class="neo-btn-xs" onclick={() => onGoLedger('all')}>
+            Księga ›
+          </button>
+        </div>
+
+        {#if recentTransactions.length === 0}
+          <p class="empty-msg">Brak transakcji w wybranym zakresie kont.</p>
+        {:else}
+          <div class="recent-list">
+            {#each recentTransactions as tx (tx.id)}
+              <button type="button" class="recent-row" onclick={() => onOpenTx(tx)}>
+                <div class="recent-left">
+                  <div
+                    class="cat-circle"
+                    style="background:{tx.categoryColor}20; color:{tx.categoryColor};"
+                  >
+                    {tx.isTransfer ? '⇄' : (tx.categoryName?.[0] || '?').toUpperCase()}
+                  </div>
+                  <div class="recent-main">
+                    <div class="recent-payee">{tx.payee || tx.memo || tx.categoryName || 'Bez opisu'}</div>
+                    <div class="recent-meta">
+                      <span class="mono">{tx.date.slice(5)}</span>
+                      <span>· {tx.account}</span>
+                      {#if tx.isTransfer}
+                        <span class="mini-pill transfer">{tx.category}</span>
+                      {:else if tx.categoryName}
+                        <span class="mini-pill">{tx.categoryName}</span>
+                      {:else}
+                        <span class="mini-pill warn">Bez kategorii</span>
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+                <div class="recent-right mono {tx.isTransfer ? '' : tx.amount >= 0 ? 'pos' : 'neg'}">
+                  {formatMoney(tx.amount, tx.currency, true)}
+                </div>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    </div>
+  </div>
+</div>
+
+<style>
+  .dash-root {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px;
+    max-width: 1240px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  .hero-card {
+    background: var(--hero-gradient);
+    color: #ffffff;
+    border-radius: var(--radius-card);
+    padding: 20px 22px;
+    box-shadow: 0 12px 32px rgba(79, 70, 229, 0.24);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .hero-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .hero-scope-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    backdrop-filter: blur(6px);
+  }
+  .hero-scope-pill:hover {
+    background: rgba(255, 255, 255, 0.26);
+  }
+  .scope-count {
+    opacity: 0.85;
+    font-size: 11px;
+  }
+
+  .hero-value {
+    font-size: clamp(26px, 4.8vw, 38px);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    margin-top: 8px;
+    line-height: 1.08;
+  }
+
+  .cur-toggle {
+    display: inline-flex;
+    background: rgba(255, 255, 255, 0.16);
+    padding: 3px;
+    border-radius: 12px;
+    gap: 2px;
+  }
+  .cur-toggle button {
+    padding: 5px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.8);
+  }
+  .cur-toggle button.active {
+    background: #ffffff;
+    color: #312e81;
+  }
+
+  .hero-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.88);
+  }
+  .hero-delta {
+    padding: 3px 10px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 11.5px;
+  }
+
+  .alerts-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .alert-chip {
+    flex: 1;
+    min-width: 210px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 15px;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: left;
+  }
+  .alert-chip.danger {
+    background: var(--expense-bg);
+    color: var(--expense);
+  }
+  .alert-chip.warn {
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+
+  .dash-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .dash-right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .neo-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    padding: 18px;
+    box-shadow: var(--card-shadow);
+    min-width: 0;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .card-head h2 {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .card-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .head-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .neo-btn-xs {
+    padding: 6px 11px;
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+  .neo-btn-xs:hover {
+    background: var(--bg-hover);
+  }
+  .neo-btn-xs.accent {
+    background: var(--accent-primary-bg);
+    color: var(--accent-primary);
+  }
+
+  .acc-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .acc-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border-radius: 16px;
+    background: var(--bg-elevated);
+    cursor: pointer;
+    transition: background 0.14s ease, transform 0.1s ease;
+  }
+  .acc-card:hover {
+    background: var(--bg-hover);
+  }
+  .acc-card.muted-card {
+    opacity: 0.72;
+  }
+
+  .acc-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+    flex: 1;
+  }
+  .acc-avatar {
+    width: 38px;
+    height: 38px;
+    border-radius: 99px;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .muted-av {
+    background: var(--bg-surface);
+    color: var(--text-muted);
+  }
+  .acc-info {
+    min-width: 0;
+    flex: 1;
+  }
+  .acc-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .acc-sub {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    flex-shrink: 0;
+  }
+  .status-dot.ok { background: var(--income); }
+  .status-dot.warn { background: var(--warning); }
+  .status-dot.off { background: var(--text-muted); opacity: 0.5; }
+
+  .acc-right {
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .acc-bal {
+    font-weight: 700;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+  .acc-conv {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+  .acc-edit-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 99px;
+    color: var(--text-muted);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .acc-edit-btn:hover {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .hidden-toggle {
+    margin-top: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    padding: 4px 2px;
+  }
+  .hidden-toggle:hover {
+    color: var(--text-primary);
+  }
+  .hidden-list {
+    margin-top: 8px;
+  }
+
+  .spend-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .spend-row-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    margin-bottom: 5px;
+    gap: 8px;
+  }
+  .bar-track {
+    height: 8px;
+    border-radius: 99px;
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 99px;
+    transition: width 0.25s ease;
+  }
+
+  .recent-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .recent-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 8px;
+    border-radius: 14px;
+    text-align: left;
+    width: 100%;
+  }
+  .recent-row:hover {
+    background: var(--bg-elevated);
+  }
+  .recent-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cat-circle {
+    width: 34px;
+    height: 34px;
+    border-radius: 99px;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .recent-main {
+    min-width: 0;
+    flex: 1;
+  }
+  .recent-payee {
+    font-weight: 600;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .recent-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .recent-right {
+    font-weight: 700;
+    font-size: 13.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pos { color: var(--income); }
+  .neg { color: var(--expense); }
+
+  .mini-pill {
+    padding: 1px 7px;
+    border-radius: 99px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+  }
+  .mini-pill.transfer {
+    background: var(--accent-primary-bg);
+    color: var(--accent-primary);
+  }
+  .mini-pill.warn {
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+  .mini-pill.err {
+    background: var(--expense-bg);
+    color: var(--expense);
+  }
+  .empty-msg {
+    color: var(--text-muted);
+    font-size: 13px;
+    padding: 12px 0;
+  }
+
+  @media (max-width: 960px) {
+    .dash-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 768px) {
+    .dash-root {
+      padding: 12px 12px 96px;
+      gap: 12px;
+    }
+    .hero-card {
+      padding: 18px;
+    }
+    .neo-card {
+      padding: 15px;
+    }
+  }
+</style>

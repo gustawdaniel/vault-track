@@ -1,37 +1,42 @@
 :root,
 [data-theme='light'] {
-  --bg-canvas: #f4f6f9;
+  --bg-canvas: #f1f2f6;
   --bg-surface: #ffffff;
-  --bg-elevated: #f1f5f9;
-  --bg-hover: #e2e8f0;
-  --bg-active: #e0f2fe;
+  --bg-elevated: #f4f5f9;
+  --bg-hover: #eaecf4;
+  --bg-active: #eef2ff;
 
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --border-focus: #0284c7;
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-focus: #4f46e5;
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-primary: #111318;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
 
-  --accent-primary: #0284c7;
-  --accent-primary-hover: #0369a1;
+  --accent-primary: #4f46e5;
+  --accent-primary-hover: #4338ca;
   --accent-primary-fg: #ffffff;
-  --accent-primary-bg: rgba(2, 132, 199, 0.1);
+  --accent-primary-bg: rgba(79, 70, 229, 0.11);
 
   --income: #059669;
-  --income-bg: rgba(5, 150, 105, 0.1);
+  --income-bg: rgba(16, 185, 129, 0.12);
   --expense: #e11d48;
-  --expense-bg: rgba(225, 29, 72, 0.09);
+  --expense-bg: rgba(239, 68, 68, 0.1);
   --warning: #d97706;
-  --warning-bg: rgba(217, 119, 6, 0.12);
+  --warning-bg: rgba(245, 158, 11, 0.14);
 
-  --nw-gradient: linear-gradient(180deg, #f8fafc 0%, #eff6ff 100%);
+  --hero-gradient: linear-gradient(135deg, #312e81 0%, #4f46e5 52%, #0ea5e9 100%);
+  --card-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+  --radius-card: 20px;
+  --radius-btn: 13px;
+
+  --nw-gradient: linear-gradient(135deg, #312e81 0%, #4f46e5 52%, #0ea5e9 100%);
   --reconcile-banner-bg: #fff1f2;
   --reconcile-banner-border: #fecdd3;
   --reconcile-header-fg: #be123c;
   --reconcile-item-bg: #ffffff;
-  --backdrop-bg: rgba(15, 23, 42, 0.35);
+  --backdrop-bg: rgba(15, 23, 42, 0.42);
   --scrollbar-thumb: #cbd5e1;
   --scrollbar-thumb-hover: #94a3b8;
 
@@ -40,40 +45,45 @@
 }
 
 [data-theme='dark'] {
-  --bg-canvas: #0a0e17;
-  --bg-surface: #111726;
-  --bg-elevated: #172033;
-  --bg-hover: #1e2942;
-  --bg-active: #253352;
+  --bg-canvas: #09090d;
+  --bg-surface: #15151e;
+  --bg-elevated: #1e1e2b;
+  --bg-hover: #262638;
+  --bg-active: #282745;
 
-  --border-subtle: #1e293b;
-  --border-strong: #334155;
-  --border-focus: #38bdf8;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-focus: #818cf8;
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #fafafa;
+  --text-secondary: #c4c7d4;
+  --text-muted: #8b8fa3;
 
-  --accent-primary: #38bdf8;
-  --accent-primary-hover: #7dd3fc;
-  --accent-primary-fg: #06101e;
-  --accent-primary-bg: rgba(56, 189, 248, 0.12);
+  --accent-primary: #818cf8;
+  --accent-primary-hover: #a5b4fc;
+  --accent-primary-fg: #0f1021;
+  --accent-primary-bg: rgba(129, 140, 248, 0.16);
 
-  --income: #10b981;
-  --income-bg: rgba(16, 185, 129, 0.12);
-  --expense: #f43f5e;
-  --expense-bg: rgba(244, 63, 94, 0.12);
-  --warning: #f59e0b;
-  --warning-bg: rgba(245, 158, 11, 0.14);
+  --income: #34d399;
+  --income-bg: rgba(52, 211, 153, 0.15);
+  --expense: #fb7185;
+  --expense-bg: rgba(251, 113, 133, 0.15);
+  --warning: #fbbf24;
+  --warning-bg: rgba(251, 191, 36, 0.16);
 
-  --nw-gradient: linear-gradient(180deg, rgba(23, 32, 51, 0.7) 0%, rgba(17, 23, 38, 0.3) 100%);
-  --reconcile-banner-bg: rgba(244, 63, 94, 0.08);
-  --reconcile-banner-border: rgba(244, 63, 94, 0.28);
+  --hero-gradient: linear-gradient(135deg, #3730a3 0%, #6366f1 55%, #0284c7 100%);
+  --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --radius-card: 20px;
+  --radius-btn: 13px;
+
+  --nw-gradient: linear-gradient(135deg, #3730a3 0%, #6366f1 55%, #0284c7 100%);
+  --reconcile-banner-bg: rgba(251, 113, 133, 0.09);
+  --reconcile-banner-border: rgba(251, 113, 133, 0.28);
   --reconcile-header-fg: #fda4af;
-  --reconcile-item-bg: rgba(17, 23, 38, 0.75);
-  --backdrop-bg: rgba(5, 8, 15, 0.65);
-  --scrollbar-thumb: #28354e;
-  --scrollbar-thumb-hover: #3b4d6e;
+  --reconcile-item-bg: rgba(21, 21, 30, 0.85);
+  --backdrop-bg: rgba(5, 6, 12, 0.68);
+  --scrollbar-thumb: #2b2c40;
+  --scrollbar-thumb-hover: #3e405c;
 }
 
 * {
@@ -97,15 +107,17 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  max-width: 100vw;
 }
 
-/* On phones the document itself scrolls (see App.svelte), which is what
-   enables the browser's native pull-to-refresh and collapsing URL bar. */
+/* On phones the document itself scrolls (native pull-to-refresh & collapsing URL bar),
+   while overflow-x: clip prevents any accidental horizontal drift. */
 @media (max-width: 768px) {
   html,
   body {
     height: auto;
-    overflow: visible;
+    overflow-y: visible;
+    overflow-x: clip;
   }
 }
 
@@ -119,7 +131,7 @@ body {
 }
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: 4px;
+  border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);

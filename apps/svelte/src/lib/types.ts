@@ -110,12 +110,33 @@ export interface Assert {
   updatedAt?: string;
 }
 
+export interface AccountPreset {
+  id: string;
+  name: string;
+  accountIds: string[];
+  order?: number;
+}
+
 export interface AppState {
   accounts: Record<string, Account>;
   transactions: Record<string, Transaction>;
   categories: Record<string, PersistedCategory>;
   projects: Record<string, PersistedProject>;
   asserts: Record<string, Assert>;
+  presets: Record<string, AccountPreset>;
+}
+
+export type BenchmarkMetric = 'CPI_PL' | 'WAGE_PL' | 'BIGMAC_PLN' | 'GOLD_PLN' | 'BTC_PLN';
+export type AnalyticsBenchmarkUnit = 'nominal' | 'cpi' | 'wage' | 'gold' | 'btc' | 'bigmac';
+
+export interface BenchmarkPoint {
+  date: string;
+  value: number;
+}
+
+export interface CurrencyHistoryData {
+  rates: Record<string, Record<string, number>>;
+  benchmarks: Record<BenchmarkMetric, BenchmarkPoint[]>;
 }
 
 export interface AppEvent {
@@ -139,7 +160,10 @@ export interface AppEvent {
     | 'PROJECT_DELETED'
     | 'ASSERT_CREATED'
     | 'ASSERT_UPDATED'
-    | 'ASSERT_DELETED';
+    | 'ASSERT_DELETED'
+    | 'PRESET_CREATED'
+    | 'PRESET_UPDATED'
+    | 'PRESET_DELETED';
   payload: any;
 }
 
@@ -156,6 +180,7 @@ export interface FailingAssert {
 
 export interface LedgerFilter {
   accountId: string; // '' for all accounts
+  accountIds?: string[]; // optional multi-select account filter (when non-empty, takes precedence over accountId)
   search: string;
   category: string;
   project: string;

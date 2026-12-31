@@ -239,6 +239,7 @@ export async function syncRoutes(fastify: FastifyInstance) {
                         categories: z.array(z.any()),
                         projects: z.array(z.any()),
                         asserts: z.array(z.any()),
+                        presets: z.array(z.any()).optional(),
                         timestamp: z.number(),
                         cursor: z.number(),
                     }),
@@ -273,6 +274,7 @@ export async function syncRoutes(fastify: FastifyInstance) {
                     categories: z.array(z.any()).optional(),
                     projects: z.array(z.any()).optional(),
                     asserts: z.array(z.any()).optional(),
+                    presets: z.array(z.any()).optional(),
                 }),
                 response: {
                     200: z.object({ success: z.boolean(), eventsCount: z.number() }),
