@@ -1,17 +1,34 @@
+@layer theme, base, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./components/WisePanel.svelte";
+@source "./components/WorthTrend.svelte";
+@source "./components/MerchantHistory.svelte";
+@source "./components/CategoryEditor.svelte";
+@source "./components/Commands.svelte";
+@source "./components/CategoryTree.svelte";
+@source "./components/ClusterPeriod.svelte";
+@source "./components/AnalyticsScienceSection.svelte";
+@source "./components/CategoriesView.svelte";
+@source "./components/ShortcutHelp.svelte";
+@source "./components/SelectionBar.svelte";
+@source "./components/AccountsView.svelte";
+@source "./components/CategoryReview.svelte";
+
 :root,
 [data-theme='light'] {
   /* Optimistic McKinsey / Economist Editorial Report */
   --bg-canvas: #f6f7f3;
-  --bg-surface: #ffffff;
+  --bg-surface: #fffefa;
   --bg-elevated: #f1f5f9;
   --bg-hover: #e6eef8;
   --bg-active: #dbeafe;
 
-  --border-subtle: #d8e0ea;
+  --border-subtle: #e2e5e3;
   --border-strong: #9fb0c6;
   --border-focus: #1d4ed8;
 
-  --text-primary: #0f253e;
+  --text-primary: #202a32;
   --text-secondary: #334155;
   --text-muted: #64748b;
 
@@ -39,10 +56,10 @@
   --hero-gradient: #0f2942;
 
   --card-shadow: none;
-  --radius-card: 0px;
-  --radius-btn: 0px;
+  --radius-card: 7px;
+  --radius-btn: 5px;
 
-  --nw-gradient: #0f2942;
+  --nw-bg: #f3f6fb;
   --reconcile-banner-bg: #fef2f2;
   --reconcile-banner-border: #dc2626;
   --reconcile-header-fg: #b91c1c;
@@ -55,7 +72,7 @@
   --font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
 }
 
-[data-theme='dark'] {
+[data-theme='hacker'] {
   /* Asahi Matrix Terminal */
   --bg-canvas: #000000;
   --bg-surface: #050a06;
@@ -69,7 +86,7 @@
 
   --text-primary: #d0ffd8;
   --text-secondary: #6ee787;
-  --text-muted: #2d8a42;
+  --text-muted: #68b67a;
 
   --accent-primary: #00ff41;
   --accent-primary-hover: #52ff7d;
@@ -95,10 +112,10 @@
   --hero-gradient: #050a06;
 
   --card-shadow: none;
-  --radius-card: 0px;
-  --radius-btn: 0px;
+  --radius-card: 7px;
+  --radius-btn: 5px;
 
-  --nw-gradient: #050a06;
+  --nw-bg: var(--bg-surface);
   --reconcile-banner-bg: rgba(255, 51, 85, 0.08);
   --reconcile-banner-border: #ff3355;
   --reconcile-header-fg: #ff5577;
@@ -111,10 +128,12 @@
   --font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
 }
 
 ::selection {
@@ -193,4 +212,18 @@ textarea:focus-visible,
 button:focus-visible {
   outline: 1px solid var(--border-focus);
   outline-offset: 0;
+}
+
+[data-theme='dark'],[data-theme='hacker']{color-scheme:dark}
+[data-theme='dark'] {
+  --bg-canvas:#111318; --bg-surface:#191c22; --bg-elevated:#22262e;
+  --bg-hover:#292f39; --bg-active:#2a384f;
+  --border-subtle:#303640; --border-strong:#4e596c; --border-focus:#8ab9ff;
+  --text-primary:#eef1f6; --text-secondary:#c0c8d6; --text-muted:#97a2b3;
+  --accent-primary:#96beff; --accent-primary-hover:#b6d2ff; --accent-primary-fg:#111c2f; --accent-primary-bg:#87baff1c;
+  --income:#64d8ac; --expense:#ff9195; --warning:#f8bf65;
+  --hero-bg:#22262e; --hero-gradient:#22262e; --hero-border:#374152;
+  --nw-bg:#202731; --reconcile-banner-bg:#391f27; --reconcile-item-bg:#261d22;
+  --reconcile-header-fg:#ffa3a7; --scrollbar-thumb:#475160; --scrollbar-thumb-hover:#647286;
+  --backdrop-bg:#03060a99;
 }

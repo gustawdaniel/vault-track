@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ClusterPeriod from './ClusterPeriod.svelte';
+  import { clusterPeriod, inAnalyticsRange } from '../lib/analytics-range';
   import type { Currency } from '../lib/types';
   import type { EnrichedTransaction } from '../lib/engine';
   import { formatMoney } from '../lib/engine';
@@ -16,7 +18,10 @@
     rangedTransactions,
     baseCurrency,
     currentNetWorth,
+    dateFrom,
     dateTo,
+    annual,
+    onSetDateRange,
     convertCurrency,
     sectionMode = 'all',
     onDrillCategory,
@@ -26,7 +31,10 @@
     rangedTransactions: EnrichedTransaction[];
     baseCurrency: Currency;
     currentNetWorth: number;
+    dateFrom: string;
     dateTo: string;
+    annual: boolean;
+    onSetDateRange: (from: string, to: string) => void;
     convertCurrency: (amount: number, from: Currency, to: Currency) => number;
     sectionMode?: 'all' | 'clusters' | 'lab';
     onDrillCategory: (cat: string) => void;
@@ -56,7 +64,18 @@
   let forecast = $derived(
     buildBootstrapForecast(scopedTransactions, currentNetWorth, baseCurrency, convertCurrency, forecastHorizon, 300),
   );
-  let clusterData = $derived(buildSpendingClusters(rangedTransactions, baseCurrency, convertCurrency, 12));
+  const years = $derived([...new Set(scopedTransactions.map(t => t.date.slice(0, 4)))].sort().reverse());
+  const period = $derived(clusterPeriod(dateFrom, dateTo, annual, years[0]));
+  const clusterRows = $derived(period.from === dateFrom && period.to === dateTo
+    ? rangedTransactions
+    : inAnalyticsRange(scopedTransactions, period.from, period.to));
+
+  function drillCluster(action: (value: string) => void, value: string) {
+    if (period.from !== dateFrom || period.to !== dateTo) onSetDateRange(period.from, period.to);
+    action(value);
+  }
+
+  let clusterData = $derived(buildSpendingClusters(clusterRows, baseCurrency, convertCurrency, 12));
 
   let activeCluster = $derived(
     clusterData.clusters.find((c) => c.id === selectedClusterId) || clusterData.clusters[0] || null,
@@ -241,6 +260,8 @@
       </div>
     </div>
 
+    <ClusterPeriod {...period} {years} total={clusterData.totalSpend} currency={baseCurrency} onRange={onSetDateRange} />
+
     {#if openMethod.clusters}
       <div class="method-box">
         <strong>Metoda (inspirowana <code>llm-archive/topics</code>):</strong> Transakcje są agregowane w mikro-dokumenty odbiorców, zamieniane na wektory TF-IDF (nazwa odbiorcy + opis + kategoria + przedział log-kwoty) i grupowane klastrowaniem gęstościowym (podobieństwo kosinusowe). Krawędzie grafu łączą klastry współwystępujące w tych samych tygodniach (indeks Jaccarda) lub semantycznie pokrewne. Etykieta rytmu wynika ze współczynnika zmienności odstępów między zakupami (CV).
@@ -268,7 +289,7 @@
             </div>
 
             <div class="cl-metrics mono">
-              <strong>{formatMoney(cl.total, baseCurrency)}</strong>
+              <strong>Cały klaster · {formatMoney(cl.total, baseCurrency)}</strong>
               <span>{cl.share}%</span>
               <span>{cl.txCount} tx</span>
               <span>med. {formatMoney(cl.medianTicket, baseCurrency)}</span>
@@ -276,8 +297,10 @@
 
             <div class="cl-payees">
               {#each cl.topPayees.slice(0, 3) as p (p.name)}
-                <button type="button" class="payee-chip" onclick={() => onDrillPayee(p.name)}>
-                  {p.name.slice(0, 22)} <span class="mono">({p.count}×)</span>
+                <button type="button" class="payee-chip inline-flex max-w-full items-center gap-1 rounded" onclick={() => drillCluster(onDrillPayee, p.name)}>
+                  <span class="truncate" title={p.name}>{p.name}</span>
+                  <strong class="mono shrink-0">{formatMoney(p.total, baseCurrency)}</strong>
+                  <span class="mono">({p.count}×)</span>
                 </button>
               {/each}
             </div>
@@ -292,7 +315,7 @@
 
             {#if cl.categories[0]}
               <div class="cl-foot">
-                <button type="button" class="drill-link" onclick={() => onDrillCategory(cl.categories[0]!)}>
+                <button type="button" class="drill-link" onclick={() => drillCluster(onDrillCategory, cl.categories[0]!)}>
                   Filtruj w księdze ({cl.categories[0]}) →
                 </button>
               </div>
@@ -381,13 +404,13 @@
           <div class="gi-body">
             <div class="cl-payees">
               {#each activeCluster.topPayees as p (p.name)}
-                <button type="button" class="payee-chip" onclick={() => onDrillPayee(p.name)}>
+                <button type="button" class="payee-chip inline-flex max-w-full items-center gap-1 rounded" onclick={() => drillCluster(onDrillPayee, p.name)}>
                   {p.name}: <strong class="mono">{formatMoney(p.total, baseCurrency)}</strong> ({p.count}×)
                 </button>
               {/each}
             </div>
             {#if activeCluster.categories[0]}
-              <button type="button" class="drill-link" onclick={() => onDrillCategory(activeCluster.categories[0]!)}>
+              <button type="button" class="drill-link" onclick={() => drillCluster(onDrillCategory, activeCluster.categories[0]!)}>
                 Pokaż transakcje w księdze →
               </button>
             {/if}

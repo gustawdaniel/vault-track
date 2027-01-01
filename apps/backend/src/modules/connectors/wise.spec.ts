@@ -63,6 +63,7 @@ it('checks the raw signed payload and deduplicates retries, fetching instead of 
   headers['x-signature-sha256']=sign('RSA-SHA256',Buffer.from(credit),pair.privateKey).toString('base64');
   expect((await post(credit)).statusCode).toBe(200);
   expect(get).toHaveBeenCalledTimes(2);
+  expect((await db.execute('SELECT event FROM wise_last_hook ORDER BY event')).rows.map(r=>r.event)).toEqual(['balances#credit','balances#update']);
   expect((await db.execute('SELECT worth FROM wise_snapshots')).rows[0].worth).toBe(73.57);
   await app.close();db.close();
 });

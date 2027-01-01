@@ -30,6 +30,7 @@ export function sumMoney(a: number, b: number, currency: Currency = 'PLN'): numb
 }
 
 export function formatMoney(amount: number, currency: Currency = 'PLN', showSign = false): string {
+  if (!Number.isFinite(amount)) return "—";
   const digits = getCurrencyDigits(currency);
   const abs = Math.abs(amount);
   const formatted = abs.toLocaleString('pl-PL', {
@@ -48,6 +49,40 @@ export function isTransferCategory(category?: string): boolean {
     value.startsWith('Transfer:') ||
     (value.startsWith('[') && value.includes(']'))
   );
+}
+
+// Compile predicates once per query. Unknown tokens remain literal text.
+export function ledgerQuery(search:string) {
+  type Row = {category:string;account:string;currency:string;amount:number;date:string;transfer:boolean};
+  const tests: ((row:Row)=>boolean)[]=[];
+  const literal=normalizeSearchText(search).replace(/(^|\s)(category|account|currency|is|after|before|amount):(?:"([^"]+)"|(\S+))/g,
+    (token,space,key,quoted,bare)=>{
+      const value:string=quoted??bare;
+      if(key==='amount'){
+        const m=/^(>=|<=|>|<|=)?(\d+(?:[.,]\d+)?)$/.exec(value);
+        if(!m) return token;
+        const limit=Number(m[2].replace(',','.'));
+        tests.push(r=>{
+          const n=Math.abs(r.amount);
+          switch(m[1]){
+            case '>':return n>limit;
+            case '<':return n<limit;
+            case '>=':return n>=limit;
+            case '<=':return n<=limit;
+            default:return n===limit;
+          }
+        });
+      } else if(key==='is' && value==='transfer') tests.push(r=>r.transfer);
+      else if(key==='is' && value==='uncategorized') tests.push(r=>!r.transfer && isUncategorizedCategory(r.category));
+      else if(key==='currency') tests.push(r=>normalizeSearchText(r.currency)===value);
+      else if(key==='account') tests.push(r=>normalizeSearchText(r.account).includes(value));
+      else if(key==='category') tests.push(r=>normalizeSearchText(r.category).includes(value));
+      else if(key==='after') tests.push(r=>r.date.slice(0,10)>=value);
+      else if(key==='before') tests.push(r=>r.date.slice(0,10)<=value);
+      else return token;
+      return space;
+    }).replace(/\s+/g,' ').trim();
+  return {literal, matches:(row:Row)=>tests.every(test=>test(row))};
 }
 
 export function normalizeSearchText(value: unknown): string {
@@ -105,6 +140,7 @@ export interface ComputedAccountWithMeta extends Account {
   txCount: number;
   failedAssertsCount: number;
   lastAssertDate?: string;
+  lastTransactionDate?: string;
 }
 
 /**
@@ -233,6 +269,7 @@ export function computeAccountsAndReconciliation(
         txCount: (txsByAccount.get(acc.id) || []).length,
         failedAssertsCount: failedCountByAccountId.get(acc.id) ?? 0,
         lastAssertDate: latestAssert,
+        lastTransactionDate: txsByAccount.get(acc.id)?.reduce((date,t)=>t.date>date?t.date:date,'').slice(0,10),
       };
     });
 
@@ -265,6 +302,7 @@ export function buildLedgerTimeline(
   for (const c of categories) categoryColorMap.set(c.category, c.color);
 
   const searchLower = normalizeSearchText(filter.search);
+  const query = ledgerQuery(searchLower);
   const selectedAccounts =
     filter.accountIds && filter.accountIds.length > 0 ? new Set(filter.accountIds) : null;
 
@@ -279,7 +317,7 @@ export function buildLedgerTimeline(
       continue;
     }
     if (filter.dateFrom && tx.date < filter.dateFrom) continue;
-    if (filter.dateTo && tx.date > filter.dateTo) continue;
+    if (filter.dateTo && tx.date.slice(0,10) > filter.dateTo) continue;
 
     const isTransfer = isTransferCategory(tx.category);
     const { categoryName, projectName } = parseCategoryAndProject(tx.category);
@@ -297,7 +335,9 @@ export function buildLedgerTimeline(
 
     if (filter.project && projectName !== filter.project) continue;
 
-    if (searchLower) {
+    if (searchLower && !query.matches({category:categoryName, account:accountMap.get(tx.accountId)?.name ?? tx.account,
+      currency:accountMap.get(tx.accountId)?.currency ?? '',amount:tx.amount,date:tx.date,transfer:isTransfer})) continue;
+    if (query.literal) {
       const hay = normalizeSearchText([
         tx.payee,
         tx.category,
@@ -309,7 +349,7 @@ export function buildLedgerTimeline(
         tx.transferHash,
         flattenSearchValue((tx as any).rawSource),
       ].join(' '));
-      if (!hay.includes(searchLower)) continue;
+      if (!hay.includes(query.literal)) continue;
     }
 
     const acc = accountMap.get(tx.accountId);

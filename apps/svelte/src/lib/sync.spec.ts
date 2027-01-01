@@ -224,3 +224,21 @@ it('notices what a tab with an older version pulled', async () => {
   await new Promise((resolve) => (old.oncomplete = resolve));
   expect(Object.keys((await sync.loadInitialState()).state.transactions).sort()).toEqual(['old', 't1']);
 });
+
+it('rejects stale batch edits before any event is persisted', async () => {
+  const { state } = await run(sync.createEmptyState());
+  await expect(sync.recordEvents(state, [{ type:'TRANSACTION_UPDATED', payload:{...tx('t1'),category:'New'} }],
+    () => { throw new Error('conflict'); })).rejects.toThrow('conflict');
+  expect((await restart()).transactions.t1?.category).not.toBe('New');
+});
+
+it('keeps category metadata and account fields after sync and restart', async () => {
+  const category = { id:'c1', category:'Transport', description:'Train', keywords:['train'] };
+  const account = {id:'A', name:'A', currency:'PLN', iban:'PL000000', notes:'Local', accountNumber:'0123'};
+  serverEvent('c1','CATEGORY_UPDATED',category);
+  serverEvent('a2','ACCOUNT_UPDATED',account);
+  await run(sync.createEmptyState());
+  const restored = await restart();
+  expect(restored.categories.c1).toEqual(category);
+  expect(restored.accounts.A).toEqual(account);
+});

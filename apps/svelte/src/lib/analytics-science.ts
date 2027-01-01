@@ -1,5 +1,5 @@
 import type { Currency } from './types';
-import type { EnrichedTransaction } from './engine';
+import type { EnrichedTransaction } from './types';
 import { isTransferCategory, parseCategoryAndProject, roundCurrency } from './engine';
 import { EDITORIAL_PALETTE } from './analytics';
 
@@ -779,7 +779,7 @@ export function buildSpendingClusters(
   // Step 1: Aggregate into merchant-category micro-documents (fast & semantically clean even on 10k txs)
   interface MicroDoc {
     key: string;
-    payee: string;
+    payees: Map<string, { total: number; count: number }>;
     category: string;
     group: string;
     total: number;
@@ -796,7 +796,7 @@ export function buildSpendingClusters(
   for (const t of expenses) {
     const val = Math.abs(convert(t.amount, t.currency, baseCurrency));
     totalSpend += val;
-    const payee = (t.payee || t.memo || 'Inny odbiorca').trim().slice(0, 42) || 'Inny odbiorca';
+    const payee = (t.payee || t.memo || 'Inny odbiorca').trim() || 'Inny odbiorca';
     const cat = t.categoryName || 'Inne';
     const grp = topGroup(cat);
     const normPayee = normalizeTokenText(payee).slice(0, 2).join(' ') || payee.toLowerCase().slice(0, 16);
@@ -806,7 +806,7 @@ export function buildSpendingClusters(
     if (!doc) {
       doc = {
         key: docKey,
-        payee,
+        payees: new Map(),
         category: cat,
         group: grp,
         total: 0,
@@ -818,6 +818,11 @@ export function buildSpendingClusters(
       };
       docsMap.set(docKey, doc);
     }
+    // TF-IDF groups aliases by token prefix, but each recipient keeps its own amount.
+    const recipient = doc.payees.get(payee) ?? { total: 0, count: 0 };
+    recipient.total += val;
+    recipient.count++;
+    doc.payees.set(payee, recipient);
     doc.total += val;
     doc.amounts.push(val);
     doc.dates.push(t.date.slice(0, 10));
@@ -935,10 +940,12 @@ export function buildSpendingClusters(
     for (const d of rc.docs) {
       groupTotals.set(d.group, (groupTotals.get(d.group) || 0) + d.total);
       catTotals.set(d.category, (catTotals.get(d.category) || 0) + d.total);
-      const pa = payeeAgg.get(d.payee) || { total: 0, count: 0 };
-      pa.total += d.total;
-      pa.count += d.amounts.length;
-      payeeAgg.set(d.payee, pa);
+      for (const [name, part] of d.payees) {
+        const pa = payeeAgg.get(name) ?? { total: 0, count: 0 };
+        pa.total += part.total;
+        pa.count += part.count;
+        payeeAgg.set(name, pa);
+      }
       for (const a of d.amounts) allAmounts.push(a);
       for (const dt of d.dates) allDates.push(dt);
       for (const w of d.weeks) weeks.add(w);

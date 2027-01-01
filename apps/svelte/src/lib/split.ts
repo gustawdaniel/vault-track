@@ -1,3 +1,4 @@
+import { corrected } from './category-review';
 import { manualSource } from './sources';
 import { uid } from 'uid';
 import type { Account, AppEvent, EnrichedTransaction, TimelineItem, Transaction } from './types';
@@ -93,7 +94,7 @@ export function buildSplitEvents(params: {
       sources: previous?.sources ?? [manualSource()],
       ...params.executed,
     };
-    events.push({ type: previous ? 'TRANSACTION_UPDATED' : 'TRANSACTION_ADDED', payload: tx });
+    events.push({ type: previous ? 'TRANSACTION_UPDATED' : 'TRANSACTION_ADDED', payload: corrected(previous, tx) });
   }
 
   for (const id of params.previousIds ?? []) {

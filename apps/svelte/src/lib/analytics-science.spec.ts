@@ -1,3 +1,4 @@
+import { clusterPeriod, inAnalyticsRange, lastDays } from './analytics-range';
 import { describe, expect, it } from 'vitest';
 import {
   buildBootstrapForecast,
@@ -7,7 +8,7 @@ import {
   buildSpendingDriftAndAnomalies,
 } from './analytics-science';
 import { buildSankeyGroupDrilldown } from './analytics';
-import type { EnrichedTransaction } from './engine';
+import type { EnrichedTransaction } from './types';
 
 const convert = (amount: number) => amount;
 
@@ -18,7 +19,8 @@ function mkTx(partial: Partial<EnrichedTransaction> & { id: string; date: string
     currency: 'PLN',
     isTransfer: false,
     categoryName: partial.category || 'Food:Groceries',
-    projectName: null,
+    projectName: '',
+    categoryColor: '#64748b',
     runningBalance: 0,
     ...partial,
   };
@@ -148,5 +150,40 @@ describe('analytics-science engine', () => {
     expect(drill.subcategories).toHaveLength(3);
     expect(drill.payees).toHaveLength(2); // Lidl & Wolt
     expect(drill.links.length).toBe(3);
+  });
+});
+
+describe('TF-IDF reporting period', () => {
+  const hosting = [
+    mkTx({ id: 'old', date: '2025-12-31', amount: -19800, payee: 'Cloud Hosting Server' }),
+    mkTx({ id: 'jan', date: '2026-01-01', amount: -120, payee: 'Cloud Hosting Server' }),
+    mkTx({ id: 'dec', date: '2026-12-31T23:59:00', amount: -80, payee: 'Cloud Hosting Server' }),
+    mkTx({ id: 'dns', date: '2026-06-02', amount: -50, payee: 'Cloud Hosting DNS' }),
+  ];
+
+  it('uses the latest annual bucket without mixing similarly named recipients', () => {
+    const { from, to } = clusterPeriod('', '', true, '2026');
+    const report = buildSpendingClusters(inAnalyticsRange(hosting, from, to), 'PLN', convert);
+    expect(report.totalSpend).toBe(250);
+    expect(report.clusters[0]?.topPayees).toEqual([
+      { name: 'Cloud Hosting Server', total: 200, count: 2 },
+      { name: 'Cloud Hosting DNS', total: 50, count: 1 },
+    ]);
+  });
+
+  it('preserves explicit bounds, including an open end and the full history', () => {
+    expect(clusterPeriod('2025-01-01', '2025-12-31', true, '2026')).toEqual({
+      from: '2025-01-01', to: '2025-12-31',
+    });
+    expect(inAnalyticsRange(hosting, '', '2025-12-31')).toHaveLength(1);
+    expect(inAnalyticsRange(hosting, '2026-06-01', '')).toHaveLength(2);
+    const all = clusterPeriod('', '', false, '2026');
+    expect(buildSpendingClusters(inAnalyticsRange(hosting, all.from, all.to), 'PLN', convert).totalSpend).toBe(20050);
+  });
+
+  it('ends 1R on the local calendar day even shortly after midnight', () => {
+    const range = lastDays(365, new Date(2026, 11, 31, 0, 5));
+    expect(range).toEqual(['2026-01-01', '2026-12-31']);
+    expect(buildSpendingClusters(inAnalyticsRange(hosting, ...range), 'PLN', convert).totalSpend).toBe(250);
   });
 });

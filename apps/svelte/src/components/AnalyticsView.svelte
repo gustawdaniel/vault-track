@@ -17,6 +17,7 @@
     formatBenchmarkAmount,
     type SpendingHeatmapDay,
   } from '../lib/analytics';
+  import { inAnalyticsRange, lastDays } from '../lib/analytics-range';
   import AnalyticsScienceSection from './AnalyticsScienceSection.svelte';
   import {
     buildCashflowAnalytics,
@@ -124,9 +125,7 @@
       onSetDateRange('', '');
       return;
     }
-    const end = new Date();
-    const start = new Date(end.getTime() - (days - 1) * 86_400_000);
-    onSetDateRange(start.toISOString().slice(0, 10), end.toISOString().slice(0, 10));
+    onSetDateRange(...lastDays(days));
   }
 
   const GROUPING_DESC: Record<string, string> = {
@@ -137,11 +136,7 @@
     year: 'słupki roczne',
   };
 
-  let rangedTransactions = $derived(
-    scopedTransactions.filter(
-      (t) => (!dateFrom || t.date >= dateFrom) && (!dateTo || t.date <= dateTo),
-    ),
-  );
+  let rangedTransactions = $derived(inAnalyticsRange(scopedTransactions, dateFrom, dateTo));
 
   let cashflow = $derived(
     buildCashflowAnalytics(
@@ -657,7 +652,7 @@
           <option value="week">Tydzień</option>
           <option value="month">Miesiąc</option>
           <option value="quarter">Kwartał</option>
-          <option value="year">Rok</option>
+          <option value="year">Rok (grupowanie)</option>
         </select>
       </div>
     </div>
@@ -1701,7 +1696,10 @@
       {rangedTransactions}
       {baseCurrency}
       currentNetWorth={currentNetWorthTotal}
+      {dateFrom}
       {dateTo}
+      annual={grouping === 'year'}
+      {onSetDateRange}
       {convertCurrency}
       sectionMode={anSection === 'clusters' ? 'clusters' : anSection === 'lab' ? 'lab' : 'all'}
       {onDrillCategory}

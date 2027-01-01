@@ -290,7 +290,13 @@ export function createMcpServer({ db, key, api }: AgentContext): McpServer {
             name: z.string().trim().min(1).optional(),
             type: z.enum(['Cash', 'Bank', 'Invst', 'CCard']).optional(),
             currency: z.string().regex(/^[A-Z]{3,4}$/).optional(),
-            description: z.string().optional(),
+            description: z.string().optional().describe('Account notes'),
+            bankName: z.string().optional(),
+            accountHolder: z.string().optional(),
+            accountNumber: z.string().optional(),
+            iban: z.string().optional(),
+            additionalIbans: z.array(z.string()).optional(),
+            bic: z.string().optional(),
             hidden: z.boolean().optional(),
             order: z.number().int().optional(),
         },
@@ -300,6 +306,11 @@ export function createMcpServer({ db, key, api }: AgentContext): McpServer {
         if (!old && (!fields.name || !fields.currency)) fail('A new account needs a name and a currency');
         if ([...accounts.values()].some((a) => a.id !== id && a.name === fields.name)) fail(`There already is an account named ${fields.name}`);
         const account = { type: 'Bank', order: accounts.size, ...old, ...given(fields), id: id ?? newId() };
+        if (fields.description !== undefined || old?.notes !== undefined || account.iban || account.accountNumber || account.additionalIbans?.length) {
+            account.notes = fields.description ?? old?.notes ?? old?.description ?? '';
+            account.description = [account.notes, account.iban, account.accountNumber, ...(account.additionalIbans ?? [])]
+                .filter(Boolean).join('\n') || undefined;
+        }
         const changes: Change[] = [{ type: old ? 'ACCOUNT_UPDATED' : 'ACCOUNT_CREATED', payload: account }];
         if (old && old.name !== account.name) {
             const from = `[${old.name}]`;

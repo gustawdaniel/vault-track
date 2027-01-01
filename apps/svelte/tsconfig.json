@@ -2,6 +2,7 @@
   "extends": "@tsconfig/svelte/tsconfig.json",
   "compilerOptions": {
     "target": "ESNext",
+    "types": ["node"],
     "useDefineForClassFields": true,
     "module": "ESNext",
     "resolveJsonModule": true,

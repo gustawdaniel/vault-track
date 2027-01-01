@@ -1,8 +1,22 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { manualSource, SOURCE_LABEL, sourcesOf } from './lib/sources';
   import TxDetails from './lib/TxDetails.svelte';
   import AnalyticsView from './components/AnalyticsView.svelte';
+  import { accountDetails, accountFields } from './lib/account-details';
+  import SelectionBar from './components/SelectionBar.svelte';
+  import { categoryUpdates, selectableExpense, selectRange } from './lib/ledger-selection';
+  import AccountsView from './components/AccountsView.svelte';
+  import { corrected } from './lib/category-review';
+  import { ledgerColumns } from './lib/ledger-columns';
+  import { groupedRows } from './lib/ledger-groups';
+  import Commands from './components/Commands.svelte';
+  import CategoryEditor from './components/CategoryEditor.svelte';
+  import {planCategoryEdit,type CategoryEdit} from './lib/category-edit';
+  import CategoryTree from './components/CategoryTree.svelte';
+  import CategoriesView from './components/CategoriesView.svelte';
+  import ShortcutHelp from './components/ShortcutHelp.svelte';
+  import { shortcutKey } from './lib/shortcuts';
   import SyncView from './components/SyncView.svelte';
   import PresetDrawer from './components/PresetDrawer.svelte';
   import { zonedIso } from './lib/dates';
@@ -61,7 +75,12 @@
   } from './lib/split';
   import { analyzeReceipt } from './lib/receipt';
   import { addsCounterpart, transferSide } from './lib/transfer';
-  import { createCategorizer, isMeaningfulCategory, type CategorySuggestion } from './lib/categorize';
+  import WorthTrend from './components/WorthTrend.svelte';
+  import MerchantHistory from './components/MerchantHistory.svelte';
+  import {mergeQuotes,parseQuotes,rateStatus,readQuotes,saveQuotes,refreshMs,type Quotes} from './lib/rate-cache';
+  import type {ModelHint} from './lib/category-model';
+  import {worthSeries,valuation,worthRate} from './lib/worth';
+  import { merchantKey, createCategorizer, isMeaningfulCategory, type CategorySuggestion } from './lib/categorize';
 
   // --- Core Reactive State (Svelte 5 Runes) ---
   // raw: 12 thousand transactions are only ever replaced, never edited in place; a proxy around each is slow on a phone
@@ -75,8 +94,8 @@
   let errorNotices = $state<Array<{ id: number; message: string; time: string; count: number }>>([]);
   let errorSeq = 0;
 
-  // Navigation: 'ledger' | 'analytics' | 'categories' | 'sync'
-  type Tab = 'ledger' | 'analytics' | 'categories' | 'sync';
+  // Navigation: 'ledger' | 'analytics' | 'categories' | 'sync' | 'accounts'
+  type Tab = 'ledger' | 'analytics' | 'categories' | 'sync' | 'accounts';
   let activeTab = $state<Tab>('ledger');
   let syncSubTab = $state<'banks' | 'device' | 'mcp'>('banks');
   let presetDrawerOpen = $state(false);
@@ -84,12 +103,23 @@
   let currencyHistory = $state<CurrencyHistoryData | null>(null);
   let mobileSidebarOpen = $state(false);
   let mobileFiltersOpen = $state(false);
-  let theme = $state<'light' | 'dark'>('light');
+  let theme = $state<'light'|'dark'|'hacker'>('light');
+  let compact=$state(false);
+  let collapsed=$state(false);
+  let accountGroup=$state('type');
+  let merchantHistory:ReturnType<typeof MerchantHistory>;
+  function bankColor(id:string){
+    const a=appState.accounts[id];
+    const label=a?.bankName || accountFamily(a?.name||id);
+    let code=0;
+    for(const letter of label)code=(code*31+letter.charCodeAt(0))>>>0;
+    return 'hsl('+(code%360)+' 59% '+(theme==='light'?43:67)+'%)';
+  }
   let urlReady = $state(false);
   let pendingTxId = $state<string | null>(null);
 
   function toggleTheme() {
-    theme = theme === 'light' ? 'dark' : 'light';
+    theme = theme === 'light' ? 'dark' : theme==='dark'?'hacker':'light';
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
     }
@@ -103,7 +133,7 @@
 
     const tab = params.get('tab');
     activeTab =
-      tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync'
+      tab === 'ledger' || tab === 'analytics' || tab === 'categories' || tab === 'sync' || tab === 'accounts'
         ? tab
         : 'ledger';
 
@@ -175,24 +205,13 @@
 
   // Base currency & exchange rates (1 USD = X Currency)
   let baseCurrency = $state<Currency>('PLN');
-  let usdRates = $state<Record<string, number>>({
-    USD: 1,
-    PLN: 3.98,
-    EUR: 0.92,
-    GBP: 0.79,
-    GEL: 2.72,
-    THB: 34.5,
-    JPY: 152.0,
-    SGD: 1.34,
-    MYR: 4.42,
-    PHP: 57.8,
-    TND: 3.11,
-    TWD: 32.1,
-    BTC: 0.0000145,
-    ETH: 0.00038,
-    SOL: 0.0058,
-    DOGE: 6.5,
-  });
+  let quotes=$state.raw<Quotes>({});
+  let rateClock=$state(Date.now());
+  let cacheFailed=$state(false);
+  let latestBatch=$state.raw<Quotes>({});
+  const usdRates=$derived<Record<string,number>>({USD:1,...Object.fromEntries(Object.entries(quotes).map(([c,q])=>[c,q.rate]))});
+  const rateTime=(time:number)=>new Date(time).toLocaleString('pl-PL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+
 
   // Ledger Filters
   let filter = $state<LedgerFilter>({
@@ -264,7 +283,7 @@
   let accFormName = $state('');
   let accFormType = $state<AccountType>('Bank');
   let accFormCurrency = $state<Currency>('PLN');
-  let accFormDescription = $state('');
+  let accDetails = $state(accountDetails());
   let accFormHidden = $state(false);
 
   // Assert Form State
@@ -281,10 +300,12 @@
   let analyticsGrouping = $state<AnalyticsGrouping>('auto');
 
   // Sync & Pairing State
-  let backendUrl = $state(
+  const productionApi = 'https://api.vaulttrack.org/api';
+  const useDevProxy = import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  const backendUrl = useDevProxy ? window.location.origin + '/api' : (
     typeof window !== 'undefined' && window.location.hostname === 'localhost'
       ? 'http://localhost:4500/api'
-      : 'https://api.vaulttrack.org/api'
+      : productionApi
   );
   let mnemonicInput = $state('');
   let savedMnemonic = $state('');
@@ -423,19 +444,22 @@
     return `Własny (${selectedAccountIds.length})`;
   });
 
-  let scopedNetWorth = $derived.by(() => {
-    const set = selectedAccountIds.length > 0 ? new Set(selectedAccountIds) : null;
-    let sum = 0;
-    for (const acc of reconciliation.accountsWithMeta) {
-      if (set ? !set.has(acc.id) : acc.hidden) continue;
-      sum += convertCurrency(acc.balance, acc.currency, baseCurrency);
-    }
-    return roundCurrency(sum, baseCurrency);
-  });
 
-  let scopedNetWorthPln = $derived(
-    roundCurrency(convertCurrency(scopedNetWorth, baseCurrency, 'PLN'), 'PLN')
-  );
+  let fetchingRates=$state(false);
+  let ratesFailed=$state(false);
+  let worthDialog:HTMLDialogElement;
+  const worth=$derived(valuation(reconciliation.accountsWithMeta,selectedAccountIds,usdRates,baseCurrency));
+  const rateCurrencies=$derived(worth.entries.flatMap(({account})=>account.currency===baseCurrency?[]:[account.currency,baseCurrency]));
+  const statusRates=$derived(rateStatus(quotes,rateCurrencies,rateClock));
+  const rateDate=$derived(statusRates.oldest);
+  const cachedCodes=$derived([...new Set(rateCurrencies)].filter(c=>c!=='USD'&&quotes[c]&&(ratesFailed||latestBatch[c]?.fetched!==quotes[c].fetched)));
+  const reportCodes=$derived([...new Set(scopedEnrichedTransactions.flatMap(t=>
+    t.currency===baseCurrency?[]:[t.currency,baseCurrency]))].filter(c=>c!=='USD'));
+  const reportStatus=$derived(rateStatus(quotes,reportCodes,rateClock));
+  const reportMissing=$derived(reportStatus.missing);
+  const reportCached=$derived(reportCodes.filter(c=>quotes[c]&&(ratesFailed||latestBatch[c]?.fetched!==quotes[c].fetched)));
+  const scopedNetWorth=$derived(worth.total);
+  const scopedNetWorthPln=$derived(valuation(reconciliation.accountsWithMeta,selectedAccountIds,usdRates,'PLN').total);
 
   let scopedTimelineItems = $derived(
     buildLedgerTimeline(
@@ -585,12 +609,26 @@
     return groups;
   });
 
+  const sidebarGroups=$derived.by(()=>{
+    const groups=new Map<string,typeof visibleAccounts>();
+    if(accountGroup==='type'){
+      groups.set('Konta bankowe',accountsByType.Bank);
+      groups.set('Gotówka',accountsByType.Cash);
+      groups.set('Krypto i inwestycje',accountsByType.Invst);
+      groups.set('Karty i pożyczki',accountsByType.CCard);
+      return [...groups];
+    }
+    for(const account of visibleAccounts){
+      const label=accountGroup==='currency'?account.currency:account.bankName?.trim()||'Bez banku';
+      if(!groups.has(label))groups.set(label,[]);
+      groups.get(label)!.push(account);
+    }
+    return [...groups].sort(([a],[b])=>a.localeCompare(b,'pl'));
+  });
+  const trend=$derived(worthSeries(transactionsList,appState.accounts,selectedAccountIds,toDateInput(new Date()),(amount,c)=>amount*(worthRate(usdRates,c,baseCurrency)??NaN)));
+
   function convertCurrency(amount: number, from: string, to: string): number {
-    if (from === to) return amount;
-    const fromRate = usdRates[from];
-    const toRate = usdRates[to];
-    if (!fromRate || !toRate) return amount;
-    return (amount / fromRate) * toRate;
+    return amount===0?0:amount*(worthRate(usdRates,from,to)??NaN);
   }
 
   function toDateInput(date: Date): string {
@@ -681,7 +719,89 @@
   // One row per split group (Cash Droid style); summaries still use every member.
   let ledgerRows = $derived(groupSplitRows(timelineItems, splitGroupSizes));
 
-  let visibleTimeline = $derived(ledgerRows.slice(0, visibleRowLimit));
+  let grouping=$state('');
+  let closed=$state.raw(new Set<string>());
+  let ledgerScroll=0;
+  function restoreLedger(node:HTMLElement){
+    tick().then(()=>node.scrollTop=ledgerScroll);
+  }
+  function togglePeriod(date:string){
+    const next=new Set(closed);
+    if(next.has(date))next.delete(date);else next.add(date);
+    closed=next;
+  }
+  const displayRows=$derived(groupedRows(ledgerRows,grouping,closed,t=>convertCurrency(t.amount,t.currency,filteredSummary.currency)));
+  const visibleTimeline=$derived(displayRows.slice(0,visibleRowLimit));
+
+  let selectedExpenses = $state.raw(new Set<string>());
+  let anchorExpense = $state<string>();
+  let savingExpenses = $state(false);
+  const visibleExpenses = $derived(activeTab === 'ledger' ? visibleTimeline.flatMap(item =>
+    item.kind === 'transaction' && selectableExpense(item.tx) ? [item.tx.id] : []) : []);
+  const checkedExpenses = $derived(visibleExpenses.filter(id => selectedExpenses.has(id)));
+
+  const selectedSum = $derived.by(() => {
+    const currency = filteredSummary.currency;
+    const total = visibleTimeline.reduce((sum, item) => {
+      if (item.kind !== 'transaction' || !selectedExpenses.has(item.tx.id)) return sum;
+      return sum + convertCurrency(item.tx.amount, item.tx.currency, currency);
+    }, 0);
+    return formatMoney(total, currency);
+  });
+
+  // Hidden rows must never take part in an edit or silently reappear as selected.
+  $effect(() => {
+    if (checkedExpenses.length !== selectedExpenses.size) selectedExpenses = new Set(checkedExpenses);
+    if (anchorExpense && !visibleExpenses.includes(anchorExpense)) anchorExpense = undefined;
+  });
+
+  function selectVisible(all: boolean) {
+    selectedExpenses = new Set(all ? visibleExpenses : []);
+    anchorExpense = undefined;
+  }
+
+  function toggleExpense(id: string, range = false) {
+    if (savingExpenses) return;
+    selectedExpenses = selectRange(selectedExpenses, visibleExpenses, id, range ? anchorExpense : undefined);
+    anchorExpense = id;
+  }
+
+  async function recategorizeSelection(category: string, ids = checkedExpenses, single = false) {
+    if (savingExpenses || !categoriesList.some(c => c.category === category)) return;
+    const originals = ids.map(id => appState.transactions[id]).filter((tx): tx is Transaction => !!tx);
+    if (originals.length !== ids.length) {
+      notifyError('Lista wydatków zmieniła się. Sprawdź zaznaczenie.');
+      return;
+    }
+    const at = Date.now();
+    const originalById = new Map(originals.map(t=>[t.id,t]));
+    const changes = categoryUpdates(originals, category, single).map(event => ({
+      ...event, payload: corrected(appState.transactions[event.payload.id], event.payload, at),
+    }));
+    if (!changes.length) {
+      notify('Zaznaczone wydatki mają już tę kategorię');
+      return;
+    }
+    savingExpenses = true;
+    try {
+      const result = await recordEvents(appState, changes, latest => {
+        if (!Object.values(latest.categories).some(c => c.category === category) ||
+            originals.some(tx => JSON.stringify(latest.transactions[tx.id]) !== JSON.stringify(tx))) {
+          throw new Error('Dane zmieniły się podczas edycji. Odśwież księgę i sprawdź zaznaczenie.');
+        }
+      });
+      appState = { ...result.nextState };
+      eventCount += result.events.length;
+      undoBatch=changes.map(({payload})=>({before:originalById.get(payload.id)!,after:result.nextState.transactions[payload.id]}));
+      if(!single) selectVisible(false);
+      notify(`Zmieniono kategorię na „${category}” dla ${result.events.length} operacji`);
+      triggerBackgroundSync();
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'Nie zapisano kategorii');
+    } finally {
+      savingExpenses = false;
+    }
+  }
 
   let filteredSummary = $derived.by(() => {
     let income = 0;
@@ -702,7 +822,7 @@
         ? t.amount
         : convertCurrency(t.amount, t.currency, summaryCurrency);
       if (!t.isTransfer) {
-        if (val > 0) income += val;
+        if (t.amount > 0) income += val;
         else expense += val;
       }
     }
@@ -904,7 +1024,7 @@
     agentKeyBusy = true;
     try {
       const { key } = await agentKeysRequest('POST', '', { name: agentKeyName.trim(), scope: agentKeyScope, days: agentKeyDays });
-      const url = `${backendUrl.replace(/\/api$/, '')}/mcp`;
+      const url = `${(useDevProxy ? productionApi : backendUrl).replace(/\/api$/, '')}/mcp`;
       newAgentCommand = `claude mcp add --transport http vaulttrack ${url} --header "Authorization: Bearer ${key}"`;
       await refreshAgentKeys();
     } catch (e: any) {
@@ -1046,20 +1166,34 @@
   }
 
   async function fetchLiveExchangeRates() {
+    if(fetchingRates)return;
+    fetchingRates=true;
     try {
-      const res = await fetch(`${backendUrl}/currency/rates?base=USD`, {
-        signal: AbortSignal.timeout(3500),
+      const res = await fetch(backendUrl+'/currency/rates?base=USD', {
+        signal: AbortSignal.timeout(15000),cache:'no-store'
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.rates) {
-          usdRates = { ...usdRates, ...data.rates };
-        }
-      }
+      if(!res.ok)throw Error();
+      const batch=parseQuotes(await res.json());
+      latestBatch=batch;
+      quotes=mergeQuotes(quotes,batch);
+      ratesFailed=false;
+      try{
+        const stored=await saveQuotes(quotes);
+        quotes=mergeQuotes(quotes,stored);
+        cacheFailed=false;
+      }catch{cacheFailed=true}
     } catch {
-      // Keep fallback rates silently
-    }
+      ratesFailed=true;
+    } finally {fetchingRates=false;rateClock=Date.now();}
   }
+  onMount(()=>{
+    const refresh=()=>{
+      if(!document.hidden)void fetchLiveExchangeRates();
+    };
+    const timer=setInterval(refresh,refreshMs);
+    window.addEventListener('online',refresh);
+    return ()=>{clearInterval(timer);window.removeEventListener('online',refresh)};
+  });
 
   async function fetchCurrencyHistory() {
     try {
@@ -1075,8 +1209,12 @@
   }
 
   onMount(async () => {
+    void readQuotes().then(saved=>{quotes=mergeQuotes(saved,quotes)}).catch(()=>{cacheFailed=true});
     const savedTheme = localStorage.getItem('ocm-theme');
-    theme = savedTheme === 'dark' ? 'dark' : 'light';
+    theme = savedTheme==='hacker'||savedTheme==='dark'?savedTheme:'light';
+    compact=localStorage.getItem('vt-density')==='compact';
+    collapsed=localStorage.getItem('vt-collapsed')==='yes';
+    accountGroup=localStorage.getItem('vt-account-group')||'type';
     document.documentElement.setAttribute('data-theme', theme);
 
     const background = () => setInBackground(document.visibilityState === 'hidden');
@@ -1085,6 +1223,8 @@
       background();
       if (document.visibilityState === 'hidden') return stopLiveSync();
       if (loading) return; // the start below goes on by itself
+      rateClock=Date.now();
+      if(ratesFailed||rateClock-statusRates.fetched>=refreshMs)void fetchLiveExchangeRates();
       if (staleInBackground) {
         staleInBackground = false;
         await reloadFromLocalDB();
@@ -1443,7 +1583,7 @@
     const eventsToEmit: Array<{ type: any; payload: any }> = [
       {
         type: editingTxId ? 'TRANSACTION_UPDATED' : 'TRANSACTION_ADDED',
-        payload: mainTx,
+        payload: txFormCategoryAuto ? mainTx : corrected(edited, mainTx),
       },
     ];
 
@@ -1513,7 +1653,7 @@
     accFormName = '';
     accFormType = 'Bank';
     accFormCurrency = 'PLN';
-    accFormDescription = '';
+    accDetails = accountDetails();
     accFormHidden = false;
     activeDrawer = 'account';
   }
@@ -1524,7 +1664,7 @@
     accFormName = acc.name;
     accFormType = acc.type;
     accFormCurrency = acc.currency;
-    accFormDescription = acc.description || '';
+    accDetails = accountDetails(acc);
     accFormHidden = Boolean(acc.hidden);
     activeDrawer = 'account';
   }
@@ -1535,11 +1675,12 @@
     const id = editingAccountId || uid(11);
     const existing = editingAccountId ? appState.accounts[editingAccountId] : undefined;
     const accPayload: Account = {
+      ...existing,
       id,
       name: accFormName.trim(),
       type: accFormType,
       currency: accFormCurrency,
-      description: accFormDescription.trim() || undefined,
+      ...accountFields(accDetails),
       hidden: accFormHidden,
       order: existing?.order ?? accountsList.length,
     };
@@ -1638,12 +1779,64 @@
     triggerBackgroundSync();
   }
 
+  // Only the fields used for training leave the main thread. All inference is local.
+  let categoryWorker=$state.raw<Worker|null>(null);
+  let trainingCount=$state<number|null>(null);
+  let hints=$state.raw(new Map<string,ModelHint>());
+  let formHint=$state.raw<ModelHint|null>(null);
+  let request=0;
+  $effect(()=>{
+    const rows=transactionsList;
+    const categories=categoriesList;
+    if(!rows.length||!categories.length){trainingCount=0;return;}
+    const worker=new Worker(new URL('./lib/category.worker.ts',import.meta.url),{type:'module'});
+    categoryWorker=worker;
+    worker.onmessage=({data})=>{
+      if(data.kind==='trained'){
+        hints=new Map(data.hints);
+        trainingCount=data.count;
+      }else if(data.request===request)formHint=data.hint;
+    };
+    worker.onerror=()=>{trainingCount=-1};
+    const timer=setTimeout(()=>worker.postMessage({kind:'train',
+      categories:categories.map(c=>c.category),
+      rows:rows.map(({id,date,amount,accountId,payee,memo,category,categoryCorrections,splitId,transferHash})=>
+        ({id,date,amount,accountId,payee,memo,category,categoryCorrections,splitId,transferHash}))
+    }),300);
+    return ()=>{
+      clearTimeout(timer);
+      worker.terminate();
+      categoryWorker=null;
+      hints=new Map();
+      trainingCount=null;
+    };
+  });
+  $effect(()=>{
+    const worker=categoryWorker;
+    const id=++request;
+    formHint=null;
+    if(activeDrawer!=='tx'||!worker||txFormCategory.trim()||!txFormAmount||
+      txFormMode==='split'||txFormMode==='transfer'||trainingCount===null)return;
+    const tx={payee:txFormPayee,memo:txFormMemo,accountId:txFormAccountId,
+      amount:Math.abs(txFormAmount)*(txFormMode==='income'?1:-1)};
+    if(suggestCategory(tx))return;
+    const timer=setTimeout(()=>worker.postMessage({kind:'predict',tx,request:id}),160);
+    return ()=>clearTimeout(timer);
+  });
+  const learnedSuggestions=$derived.by(()=>{
+    if(activeTab!=='categories')return [];
+    return [...hints].flatMap(([id,hint])=>{
+      const tx=appState.transactions[id];
+      return tx&&!suggestCategory(tx)?[{tx,hint}]:[];
+    }).sort((a,b)=>b.tx.date.localeCompare(a.tx.date));
+  });
+
   // --- Actions: Automatic categories ---
-  function suggestFormCategory() {
-    if (txFormMode === 'transfer') return;
+  function suggestFormCategory(payee: string, memo = txFormMemo) {
+    if (txFormMode === 'transfer' || txFormMode === 'split') return;
     if (txFormCategory.trim() && !txFormCategoryAuto) return;
     const sign = txFormMode === 'income' ? 1 : txFormMode === 'expense' ? -1 : 0;
-    const suggestion = suggestCategory({ payee: txFormPayee, memo: txFormMemo, amount: sign });
+    const suggestion = suggestCategory({ payee, memo, amount: sign });
     txFormCategory = suggestion?.category ?? '';
     txFormCategoryAuto = suggestion;
   }
@@ -1700,6 +1893,27 @@
     categoryDrafts[cat.id] = { ...categoryDraft(cat), [field]: value };
   }
 
+  async function commitCategoryEdit(edit:CategoryEdit){
+    if(savingExpenses)return false;
+    savingExpenses=true;
+    try{
+      const changes=planCategoryEdit(appState,edit);
+      if(!changes.length)return false;
+      const snapshot=JSON.stringify(appState.categories);
+      const result=await recordEvents(appState,changes,latest=>{
+        if(JSON.stringify(latest.categories)!==snapshot || JSON.stringify(planCategoryEdit(latest,edit))!==JSON.stringify(changes))
+          throw Error('Dane się zmieniły. Sprawdź podgląd ponownie.');
+      });
+      appState={...result.nextState};
+      eventCount+=result.events.length;
+      undoBatch=[];
+      triggerBackgroundSync();
+      notify('Zapisano zmiany kategorii');
+      return true;
+    } catch(e){notifyError((e as Error).message);return false;}
+    finally{savingExpenses=false;}
+  }
+
   async function saveCategoryDetails(cat: PersistedCategory) {
     const draft = categoryDraft(cat);
     const keywords = draft.keywords.split(',').map((k) => k.trim().toLowerCase()).filter(Boolean);
@@ -1732,10 +1946,7 @@
       const composed = nextProj ? `${nextCat}/${nextProj}` : nextCat;
       return {
         type: 'TRANSACTION_UPDATED' as const,
-        payload: {
-          ...t,
-          category: composed,
-        },
+        payload: corrected(t, { ...t, category: composed }),
       };
     });
 
@@ -1770,6 +1981,9 @@
 
   function disconnectSync() {
     stopLiveSync();
+    undoBatch=[];
+    recent=[];
+    localStorage.removeItem('vt-recent');
     localStorage.removeItem('ocm-mnemonic');
     localStorage.removeItem('ocm-sync-group-id');
     savedMnemonic = '';
@@ -1914,9 +2128,198 @@
       notifyError('Nie udało się skopiować');
     }
   }
+  let commands: ReturnType<typeof Commands>;
+  let undoBatch = $state.raw<{before:Transaction; after:Transaction}[]>([]);
+  async function undoCategories() {
+    if (!undoBatch.length || savingExpenses) return;
+    savingExpenses = true;
+    try {
+      const result = await recordEvents(appState, undoBatch.map(({before})=>({type:'TRANSACTION_UPDATED' as const,payload:before})), latest=>{
+        if (undoBatch.some(({after,before})=>JSON.stringify(latest.transactions[after.id])!==JSON.stringify(after)
+          || latest.accounts[before.accountId] == null)) throw new Error('Dane się zmieniły. Cofanie przerwane.');
+      });
+      appState = {...result.nextState};
+      eventCount += result.events.length;
+      undoBatch=[];
+      triggerBackgroundSync();
+      notify('Cofnięto zmianę kategorii');
+    } catch (e) { notifyError(e instanceof Error ? e.message : 'Nie udało się cofnąć zmiany'); }
+    finally { savingExpenses=false; }
+  }
+
+  function duplicate(t:Transaction) {
+    openNewTransactionDrawer();
+    const {categoryName,projectName}=parseCategoryAndProject(t.category);
+    txFormDate=toDateInput(new Date());
+    txFormAccountId=t.accountId;
+    txFormMode=t.amount<0?'expense':'income';
+    txFormAmount=Math.abs(t.amount);
+    txFormCategory=categoryName;
+    txFormProject=projectName;
+    txFormMemo=t.memo||'';
+    txFormPayee=t.payee||'';
+  }
+  function changeOne(t:Transaction, category:string) {
+    if (JSON.stringify(appState.transactions[t.id])!==JSON.stringify(t)) return notifyError('Transakcja uległa zmianie');
+    void recategorizeSelection(category,[t.id],true);
+  }
+  function pickCategory(t:Transaction,anchor?:DOMRect){
+    const current=parseCategoryAndProject(t.category).categoryName;
+    const hint=hints.has(t.id)&&!suggestCategory(t)?hints.get(t.id):null;
+    commands.show('Zmień kategorię · '+(t.payee||t.date),
+      categoriesList.filter(c=>!isTransferCategory(c.category))
+      .sort((a,b)=>Number(b.category===hint?.category)-Number(a.category===hint?.category)).map(c=>({
+        label:c.category,hint:c.category===current?'✓':c.category===hint?.category?'Model · podobne operacje':'',run:()=>changeOne(t,c.category)
+      })),anchor);
+  }
+  function rowMenu(t:Transaction,anchor:DOMRect) {
+    const simple=!t.transferHash && !t.splitId && !isTransferCategory(t.category);
+    commands.show(t.payee||t.date,[
+      {label:'Edytuj transakcję',hint:'Enter',run:()=>openEditTransactionDrawer(t)},
+      ...(simple ? [
+        {label:'Zmień kategorię',hint:'C',run:()=>pickCategory(t,anchor)},
+        {label:'Duplikuj jako nową',hint:'D',run:()=>duplicate(t)}
+      ]:[]),
+      ...(t.payee?[{label:'Pokaż tego odbiorcę',hint:'Księga',run:()=>goLedger('', '', '', t.payee!)}]:[])
+    ],anchor);
+  }
+  function goLedger(category='',dateFrom='',dateTo='',search='') {
+    ledgerScroll=0;closed=new Set();
+    Object.assign(filter,{category,dateFrom,dateTo,search,project:'',type:'all'});
+    visibleRowLimit=250;
+    setActiveTab('ledger');
+    tick().then(()=>document.querySelector('.ledger-container')?.scrollTo(0,0));
+  }
+  function readQueries(key:string):string[] {
+    try {const values=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(values)?values.filter(s=>typeof s==='string'):[];} catch{return [];}
+  }
+  let recent=$state(readQueries('vt-recent'));
+  let saved=$state(readQueries('vt-saved'));
+  function remember(pin=false){
+    const q=filter.search.trim();
+    if(!q)return;
+    if(pin) saved=saved.includes(q)?saved.filter(v=>v!==q):[q,...saved];
+    else recent=[q,...recent.filter(v=>v!==q)].slice(0,8);
+    try {localStorage.setItem(pin?'vt-saved':'vt-recent', JSON.stringify(pin?saved:recent));} catch {}
+  }
+  function transferDrawer(){ openNewTransactionDrawer(); setTxFormMode('transfer'); }
+  function palette(){
+    commands.show('Polecenia i filtry',[
+      {label:'Nowa transakcja',hint:'N',run:openNewTransactionDrawer},
+      {label:'Nowy transfer',hint:'T',run:transferDrawer},
+      {label:'Sprawdź saldo · dodaj assert',hint:'A',run:()=>openNewAssertDrawer(selectedAccountIds.length===1?selectedAccountIds[0]:undefined)},
+      ...(undoBatch.length?[{label:'Cofnij zmianę kategorii',hint:'Ctrl Z',run:undoCategories}]:[]),
+      ...['Księga','Analityka','Kategorie','Synchronizacja','Rachunki'].map((label,i)=>({label,hint:String(i+1),run:()=>setActiveTab((['ledger','analytics','categories','sync','accounts'] as Tab[])[i])})),
+      ...[...new Set([...saved,...recent,'is:uncategorized','is:transfer amount:>10000'])].map(q=>({label:q,hint:saved.includes(q)?'★ Zapisane':'Filtr',run:()=>goLedger('','','',q)})),
+      ...accountsList.map(a=>({label:a.name,hint:'Konto · '+a.currency,run:()=>{goLedger();focusSingleAccount(a.id)}})),
+      ...categoriesList.map(c=>({label:c.category,hint:'Kategoria',run:()=>goLedger(c.category)}))
+    ]);
+  }
+  let shortcutHelp: ReturnType<typeof ShortcutHelp>;
+  let ledgerBody: HTMLTableSectionElement;
+
+  async function handleShortcut(event: KeyboardEvent) {
+    if (loading || event.defaultPrevented || presetDrawerOpen || mobileSidebarOpen) return;
+    if (activeDrawer) {
+      if (event.key === 'Escape' && !event.isComposing) activeDrawer = null;
+      return;
+    }
+    if (event.key === 'Escape' && event.target instanceof HTMLInputElement &&
+        event.target.type === 'search' && !event.target.value) event.target.blur();
+    if (document.querySelector('dialog[open]') || event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+      if(event.key.toLowerCase()==='k'){event.preventDefault();palette();return;}
+      if(event.key.toLowerCase()==='z' && undoBatch.length && activeTab==='ledger' &&
+        !(event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable]'))){
+        event.preventDefault();void undoCategories();return;
+      }
+    }
+    const key = shortcutKey(event);
+    if (!key) return;
+    const tabs: Tab[] = ['ledger', 'analytics', 'categories', 'sync', 'accounts'];
+    if(key==='t') transferDrawer();
+    else if (key === '?') shortcutHelp.show();
+    else if (/^[1-5]$/.test(key)) setActiveTab(tabs[Number(key) - 1]!);
+    else if (key === 'n') {
+      openNewTransactionDrawer();
+      await tick();
+      const amount = document.querySelector<HTMLInputElement>('#tx-amount');
+      amount?.focus();
+      amount?.select();
+    } else if (key === '/' && (activeTab === 'categories' || activeTab === 'ledger' || activeTab === 'accounts')) {
+      event.preventDefault();
+      const search = document.querySelector<HTMLInputElement>(activeTab === 'ledger' ? '.search-input' : activeTab === 'accounts' ? '#account-search' : '#category-search');
+      search?.focus();
+      search?.select();
+    } else if (activeTab === 'ledger' && key === 'a') {
+      openNewAssertDrawer(selectedAccountIds.length === 1 ? selectedAccountIds[0] : undefined);
+    } else if (activeTab === 'ledger' && ledgerBody && ledgerRows.length) {
+      const row = document.activeElement;
+      const index = row instanceof HTMLTableRowElement && row.parentElement === ledgerBody ? row.sectionRowIndex : -1;
+      const current = visibleTimeline[index];
+      if ((key==='d'||key==='c') && current?.kind==='transaction' && !current.tx.isTransfer && !current.tx.transferHash && !current.tx.splitId) {
+        const t=appState.transactions[current.tx.id];
+        if(key==='d') duplicate(t);
+        else pickCategory(t,row?.querySelector('.quick')?.getBoundingClientRect());
+      } else if (key === 'escape' && selectedExpenses.size) {
+        selectVisible(false);
+      } else if (key === ' ' && index >= 0) {
+        event.preventDefault();
+        const item = visibleTimeline[index];
+        if (item?.kind === 'transaction') toggleExpense(item.tx.id);
+      } else if (key === 'enter' && index >= 0) {
+        ledgerBody.rows[index]?.click();
+      } else if (key === 'j' || key === 'k') {
+        event.preventDefault();
+        const next = Math.max(0, Math.min(displayRows.length - 1, index + (key === 'j' ? 1 : -1)));
+        if (next >= visibleRowLimit) {
+          visibleRowLimit += 300;
+          await tick();
+        }
+        const target = ledgerBody?.rows[next];
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
 </script>
 
-<div class="app-shell">
+<svelte:window onkeydown={handleShortcut} />
+{#snippet reportRates()}
+  {#if reportStatus.stale || reportCached.length}
+    <div class="report-rates">
+      {reportStatus.stale?'Nieaktualne kursy · najstarsze notowanie z '+reportStatus.oldest:'Kursy z pamięci · '+reportCached.join(', ')}
+      <button onclick={fetchLiveExchangeRates} disabled={fetchingRates}>{fetchingRates?'Odświeżam…':'Odśwież ↻'}</button>
+    </div>
+  {/if}
+{/snippet}
+<Commands bind:this={commands} />
+<ShortcutHelp bind:this={shortcutHelp} />
+
+<dialog bind:this={worthDialog} class="worth-dialog" closedby="any" aria-label="Skład wartości netto">
+  <header><strong>Wartość netto · {activePresetLabel}</strong><button onclick={()=>worthDialog.close()}>Zamknij</button></header>
+  {#if netWorthShown}
+    <p>Salda niezerowe · {rateDate?'najstarsze notowanie z '+rateDate:'bez przeliczeń lub brak kursów'}</p>
+    {#each [...new Set(rateCurrencies)].filter(c=>c!=='USD') as c}
+      <small>{c} · {quotes[c]?quotes[c].date+' · pobrano '+rateTime(quotes[c].fetched):'brak kursu'}{cachedCodes.includes(c)?' · z pamięci':''}</small>
+    {/each}
+    <table>
+      <thead><tr><th>Rachunek</th><th>Saldo</th><th>Wartość w {baseCurrency}</th></tr></thead>
+      <tbody>
+        {#each worth.entries as row}
+          <tr><td>{row.account.name}{row.account.hidden?' · archiwum':''}</td>
+            <td>{formatMoney(row.account.balance,row.account.currency)}</td>
+            <td>{row.value===null?'Brak kursu':formatMoney(row.value,baseCurrency)}
+              {#if row.rate!==null && row.account.currency!==baseCurrency}<small>× {row.rate.toLocaleString('pl-PL',{maximumSignificantDigits:8})}</small>{/if}
+            </td></tr>
+        {/each}
+      </tbody>
+      <tfoot><tr><th colspan="2">Razem</th><th>{scopedNetWorth===null?'Brak wyceny':formatMoney(scopedNetWorth,baseCurrency)}</th></tr></tfoot>
+    </table>
+  {/if}
+</dialog>
+<MerchantHistory bind:this={merchantHistory} rows={transactionsList} accounts={appState.accounts} edit={openEditTransactionDrawer}/>
+<div class="app-shell" class:collapsed class:compact>
   {#if errorNotices.length > 0}
     <div class="error-stack" role="alert" aria-live="assertive">
       {#each errorNotices as err (err.id)}
@@ -1953,7 +2356,7 @@
       <div class="brand-title">
         <span class="brand-dot"></span>
         <span>VAULT<strong>TRACK</strong></span>
-        <span class="version-pill mono">v2 Svelte5</span>
+
       </div>
       <button class="icon-btn" title="Dodaj konto" onclick={openNewAccountDrawer}>
         + Konto
@@ -1987,7 +2390,7 @@
         </select>
       </div>
       <div
-        class="nw-value mono {netWorthShown ? (scopedNetWorth >= 0 ? 'pos' : 'neg') : 'masked'}"
+        class="nw-value mono {netWorthShown && scopedNetWorth!==null ? (scopedNetWorth >= 0 ? 'pos' : 'neg') : 'masked'}"
         role="button"
         tabindex="0"
         title={netWorthShown ? 'Kliknij, aby ukryć saldo' : 'Kliknij, aby pokazać saldo'}
@@ -1999,17 +2402,39 @@
           }
         }}
       >
-        {netWorthShown ? formatMoney(scopedNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
+        {netWorthShown ? scopedNetWorth===null ? '— '+baseCurrency : formatMoney(scopedNetWorth, baseCurrency) : `${MASK} ${baseCurrency}`}
       </div>
-      {#if baseCurrency !== 'PLN'}
+      {#if baseCurrency !== 'PLN' && scopedNetWorthPln!==null && scopedNetWorth!==null}
         <div class="nw-subvalue mono">≈ {netWorthShown ? formatMoney(scopedNetWorthPln, 'PLN') : `${MASK} PLN`}</div>
+      {/if}
+      {#if netWorthShown}
+        {#if scopedNetWorth!==null && trend.values.every(Number.isFinite)}
+          <WorthTrend values={trend.values} delta={trend.delta} currency={baseCurrency}/>
+        {/if}
+        <div class="rate-info">
+          <button onclick={()=>worthDialog.showModal()}>Skład wyceny ↗</button>
+          <button title="Odśwież kursy" disabled={fetchingRates} onclick={fetchLiveExchangeRates}>
+            {fetchingRates?'Odświeżam…':rateDate?'Kursy · '+rateTime(statusRates.fetched)+' ↻':'Pobierz kursy ↻'}
+          </button>
+        </div>
+        {#if !fetchingRates && worth.missing.length}
+          <div class="rate-alert">Brak kursów dla {worth.missing.join(', ')}. Nie można obliczyć sumy.</div>
+        {/if}
+        {#if statusRates.stale}
+          <div class="rate-alert">Nieaktualne kursy · najstarsze notowanie z {rateDate}</div>
+        {:else if cachedCodes.length && !fetchingRates}
+          <div class="rate-alert" style:color="var(--warning)">Ostatnie znane kursy · {cachedCodes.join(', ')}</div>
+        {/if}
+        {#if cacheFailed}
+          <div class="rate-alert">Pamięć kursów niedostępna.</div>
+        {/if}
       {/if}
       <div class="nw-meta">
         <span>{activePresetLabel}</span>
         <span>·</span>
-        <span>{visibleAccounts.length} kont</span>
+        <span>Konta ({selectedAccountIds.length||accountsList.filter(a=>!a.hidden).length})</span>
         <span>·</span>
-        <span>{transactionsList.length.toLocaleString('pl-PL')} tx</span>
+        <span>Operacje ({trend.count.toLocaleString('pl-PL')})</span>
       </div>
     </div>
 
@@ -2069,15 +2494,16 @@
         {/if}
       </button>
 
-      {#each [
-        { key: 'Bank', label: 'KONTA BANKOWE' },
-        { key: 'Cash', label: 'GOTÓWKA' },
-        { key: 'Invst', label: 'KRYPTO & INWESTYCJE' },
-        { key: 'CCard', label: 'KARTY & POŻYCZKI' }
-      ] as group}
-        {@const list = accountsByType[group.key as AccountType] || []}
+      <label class="group-control">Grupuj
+        <select aria-label="Grupowanie rachunków" value={accountGroup} onchange={e=>{
+          accountGroup=e.currentTarget.value;localStorage.setItem('vt-account-group',accountGroup);
+        }}>
+          <option value="type">Typ rachunku</option><option value="bank">Bank</option><option value="currency">Waluta</option>
+        </select>
+      </label>
+      {#each sidebarGroups as [label,list]}
         {#if list.length > 0}
-          <div class="acc-group-header">{group.label}</div>
+          <div class="acc-group-header">{label}<span class="mono">{list.length}</span></div>
           {#each list as acc (acc.id)}
             {@const isChecked = selectedAccountIds.length === 0 || selectedAccountIds.includes(acc.id)}
             {@const isSingleFocused = selectedAccountIds.length === 1 && selectedAccountIds[0] === acc.id}
@@ -2103,7 +2529,7 @@
               />
               <div class="acc-main">
                 <div class="acc-title-line">
-                  <span class="acc-name">{acc.name}</span>
+                  <span class="acc-name" style:--bank={bankColor(acc.id)}>{acc.name}</span>
                   {#if acc.failedAssertsCount > 0}
                     <span
                       class="acc-dot fail"
@@ -2112,6 +2538,9 @@
                   {/if}
                 </div>
                 <div class="acc-sub">
+                  {#if acc.iban || acc.accountNumber}
+                    <span class="mono">•• {(acc.iban || acc.accountNumber || '').slice(-4)} · </span>
+                  {/if}
                   <span>{acc.txCount} tx</span>
                   {#if acc.lastAssertDate}
                     <span>· assert {acc.lastAssertDate}</span>
@@ -2130,7 +2559,7 @@
                     openEditAccountDrawer(acc);
                   }}
                 >
-                  ✎
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 21 5-1L21 7l-4-4L4 16Z M14 6l4 4"/></svg>
                 </button>
               </div>
             </div>
@@ -2166,6 +2595,11 @@
       </div>
 
       <nav class="nav-tabs desktop-only">
+        <button class="icon-btn side-toggle" aria-expanded={!collapsed} title={collapsed?'Pokaż rachunki':'Zwiń rachunki'} onclick={()=>{
+          collapsed=!collapsed;localStorage.setItem('vt-collapsed',collapsed?'yes':'no');
+        }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
         <button
           class="nav-tab {activeTab === 'ledger' ? 'active' : ''}"
           onclick={() => setActiveTab('ledger')}
@@ -2193,9 +2627,13 @@
             <span class="sync-pill">{isSyncing ? 'SYNC' : 'ONLINE'}</span>
           {/if}
         </button>
+        <button class="nav-tab {activeTab === 'accounts' ? 'active' : ''}" onclick={() => setActiveTab('accounts')}>Rachunki</button>
       </nav>
 
       <div class="topbar-actions">
+        <button class="btn btn-secondary mobile-only" onclick={() => setActiveTab('accounts')} title="Rachunki" aria-label="Rachunki"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 9h20L12 3 2 9Zm3 2v8m5-8v8m4-8v8m5-8v8M2 21h20"/></svg></button>
+        <button class="icon-btn desktop-only" title="Polecenia (Ctrl + K)" onclick={palette}>⌘K</button>
+        <button class="icon-btn desktop-only" aria-label="Skróty klawiaturowe" title="Skróty klawiaturowe (?)" onclick={() => shortcutHelp.show()}>?</button>
         {#if statusNotice}
           <span class="status-toast">{statusNotice}</span>
         {/if}
@@ -2217,15 +2655,19 @@
           title="Kategorie"
           aria-label="Kategorie"
         >
-          🏷
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1"/></svg>
         </button>
 
         <button
           class="btn btn-secondary"
           onclick={toggleTheme}
-          title="Przełącz motyw jasny / ciemny"
+          title="Przełącz motyw · Light / Dark / Hacker" aria-label={'Motyw '+theme+' · przełącz'}
         >
-          {theme === 'light' ? '🌙' : '☀️'}<span class="desktop-only">{theme === 'light' ? ' Ciemny' : ' Jasny'}</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+            {#if theme==='light'}<circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>
+            {:else if theme==='dark'}<path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
+            {:else}<path d="m3 6 6 6-6 6m8 0h10"/>{/if}
+          </svg><span class="desktop-only">{theme==='light'?'Light':theme==='dark'?'Dark':'Hacker'}</span>
         </button>
 
         <button class="btn btn-primary desktop-only" onclick={openNewTransactionDrawer}>
@@ -2256,7 +2698,7 @@
           class="preset-chip {activePresetId === preset.id ? 'active' : ''}"
           onclick={() => applyUserPreset(preset)}
         >
-          {preset.name}
+          <span title={preset.name}>{preset.name}</span>
         </button>
       {/each}
       <button
@@ -2264,7 +2706,10 @@
         class="preset-chip {activePresetId === 'custom' ? 'active' : ''}"
         onclick={() => (presetDrawerOpen = true)}
       >
-        ⚙ {activePresetId === 'custom' ? activePresetLabel : 'Konta'}
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>
+        </svg>
+        <span title={activePresetId === 'custom' ? activePresetLabel : 'Konta'}>{activePresetId === 'custom' ? activePresetLabel : 'Konta'}</span>
       </button>
     </div>
 
@@ -2334,15 +2779,39 @@
       {/if}
 
       <!-- FILTER & SUMMARY BAR -->
+      {#snippet clearLedgerFilters()}
+        {#if filter.search || filter.category || filter.project || filter.type !== 'all' || filter.dateFrom || filter.dateTo || filter.accountId}
+          <button
+            class="btn btn-ghost"
+            onclick={() => {
+              filter.accountId = '';
+              filter.search = '';
+              filter.category = '';
+              filter.project = '';
+              filter.type = 'all';
+              filter.dateFrom = '';
+              filter.dateTo = '';
+            }}
+          >
+            Wyczyść filtry
+          </button>
+        {/if}
+      {/snippet}
       <section class="filter-bar">
         <div class="filter-inputs">
           <input
             type="search"
             class="input search-input"
-            placeholder="Szukaj odbiorcy, kategorii, notatki, kwoty..."
-            bind:value={filter.search}
+            placeholder="Szukaj… np. category:Food amount:>100" list="queries"
+            onkeydown={e=>{if(e.key==='Enter') remember()}}
+            aria-label="Szukaj w księdze" class:filtered={!!filter.search} bind:value={filter.search}
           />
-          {#if filter.search.trim() && filter.accountId}
+          <datalist id="queries">
+            {#each [...new Set([...saved,...recent,'is:uncategorized','is:transfer','amount:>100','currency:EUR',...categoriesList.map(c=>'category:"'+c.category+'"'),...accountsList.map(a=>'account:"'+a.name+'"')])] as q}<option value={q}></option>{/each}
+          </datalist>
+          <button class="icon-btn" disabled={!filter.search.trim()} title="Zapisz lub usuń zapytanie" onclick={()=>remember(true)}>{saved.includes(filter.search.trim())?'★':'☆'}</button>
+          {#if undoBatch.length}<button class="input" onclick={undoCategories} disabled={savingExpenses}>↶ Cofnij ({undoBatch.length})</button>{/if}
+          {#if filter.search.trim() && filter.accountId && !filter.accountIds?.length}
             <span class="search-scope-note">Szukam we wszystkich kontach</span>
           {/if}
 
@@ -2355,13 +2824,14 @@
 
           <button
             class="btn btn-secondary mobile-only"
+            class:filtered={filter.type !== "all" || !!filter.category || !!filter.project || !!filter.dateFrom || !!filter.dateTo}
             onclick={() => (mobileFiltersOpen = !mobileFiltersOpen)}
           >
             {mobileFiltersOpen ? 'Ukryj filtry' : 'Filtry'}
           </button>
 
           <div class="extra-filters {mobileFiltersOpen ? 'open' : ''}">
-          <select class="input" bind:value={filter.type}>
+          <select class="input" aria-label="Typ operacji" class:filtered={filter.type !== 'all'} bind:value={filter.type}>
             <option value="all">Wszystkie typy</option>
             <option value="expense">Tylko wydatki (−)</option>
             <option value="income">Tylko przychody (+)</option>
@@ -2369,65 +2839,76 @@
             <option value="uncategorized">Bez kategorii</option>
           </select>
 
-          <select class="input" bind:value={filter.category}>
+          <select class="input" aria-label="Kategoria" class:filtered={!!filter.category} bind:value={filter.category}>
             <option value="">Wszystkie kategorie</option>
+            {#if filter.category && !categoriesList.some(c=>c.category===filter.category)}
+              <option value={filter.category}>{filter.category}</option>
+            {/if}
             {#each categoriesList as cat (cat.id)}
               <option value={cat.category}>{cat.category}</option>
             {/each}
           </select>
 
-          <select class="input" bind:value={filter.project}>
+          <select class="input" aria-label="Projekt" class:filtered={!!filter.project} bind:value={filter.project}>
             <option value="">Wszystkie projekty</option>
             {#each projectsList as proj (proj.id)}
               <option value={proj.project}>{proj.project}</option>
             {/each}
           </select>
 
-          <input type="date" class="input date-input" bind:value={filter.dateFrom} title="Od daty" />
-          <input type="date" class="input date-input" bind:value={filter.dateTo} title="Do daty" />
+          <input type="date" class="input date-input" aria-label="Od daty" class:filtered={!!filter.dateFrom} bind:value={filter.dateFrom} title="Od daty" />
+          <input type="date" class="input date-input" aria-label="Do daty" class:filtered={!!filter.dateTo} bind:value={filter.dateTo} title="Do daty" />
 
-          {#if filter.search || filter.category || filter.project || filter.type !== 'all' || filter.dateFrom || filter.dateTo || filter.accountId}
-            <button
-              class="btn btn-ghost"
-              onclick={() => {
-                filter.accountId = '';
-                filter.search = '';
-                filter.category = '';
-                filter.project = '';
-                filter.type = 'all';
-                filter.dateFrom = '';
-                filter.dateTo = '';
-              }}
-            >
-              Wyczyść filtry
-            </button>
-          {/if}
+          <div class="mobile-only">{@render clearLedgerFilters()}</div>
           </div>
         </div>
 
-        <div class="summary-strip mono">
-          <span>Operacji: <strong>{filteredSummary.txCount}</strong></span>
-          <span class="pos">
-            Przychody: <strong>+{formatMoney(filteredSummary.income, filteredSummary.currency)}</strong>
-          </span>
-          <span class="neg">
-            Wydatki: <strong>{formatMoney(filteredSummary.expense, filteredSummary.currency)}</strong>
-          </span>
-          <span>
-            Bilans:
-            <strong class={filteredSummary.net >= 0 ? 'pos' : 'neg'}>
+        {#if !Number.isFinite(filteredSummary.net)}
+          <div class="rate-alert">Brak kursów do pełnego podsumowania. <button disabled={fetchingRates} onclick={fetchLiveExchangeRates}>{fetchingRates?'Pobieram…':'Ponów pobieranie'}</button></div>
+        {:else if filteredSummary.currency===baseCurrency && !filter.accountId}
+          {@render reportRates()}
+        {/if}
+        <div class="summary-strip">
+          <button class="period-select density" title="Zmień gęstość księgi" aria-pressed={compact}
+            onclick={()=>{compact=!compact;localStorage.setItem('vt-density',compact?'compact':'comfortable')}}>
+            <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5"><path d={compact?'M1 2h14M1 6h14M1 10h14M1 14h14':'M1 3h14M1 8h14M1 13h14'}/></svg>
+            {compact?'Compact':'Comfortable'}
+          </button>
+          <select class="period-select" aria-label="Grupowanie księgi" bind:value={grouping} onchange={()=>{closed=new Set();document.querySelector('.ledger-container')?.scrollTo(0,0)}}>
+            <option value="">Lista</option><option value="day">Dni</option><option value="month">Miesiące</option>
+          </select>
+          <span>Operacje <strong>{filteredSummary.txCount}</strong></span>
+          <span>Przychody <strong class:pos={filteredSummary.income > 0}>+{formatMoney(filteredSummary.income, filteredSummary.currency)}</strong></span>
+          <span>Wydatki <strong class:neg={filteredSummary.expense !== 0}>{formatMoney(filteredSummary.expense, filteredSummary.currency)}</strong></span>
+          <div class="desktop-only">{@render clearLedgerFilters()}</div>
+          <span class="net-result">
+            Bilans
+            <strong class:pos={filteredSummary.net > 0} class:neg={filteredSummary.net < 0}>
               {formatMoney(filteredSummary.net, filteredSummary.currency, true)}
             </strong>
           </span>
         </div>
       </section>
 
+      {#if checkedExpenses.length}
+        <SelectionBar total={selectedSum} count={checkedExpenses.length} categories={categoriesList} busy={savingExpenses}
+          onApply={recategorizeSelection} onClear={() => selectVisible(false)} />
+      {/if}
+
       <!-- LEDGER TABLE -->
-      <div class="ledger-container">
+      <div class="ledger-container" use:restoreLedger onscroll={e=>ledgerScroll=e.currentTarget.scrollTop}>
         <table class="ledger-table">
-          <thead>
+          <thead use:ledgerColumns>
             <tr>
-              <th class="col-date">Data</th>
+              <th class="col-date">
+                <input type="checkbox" class="expense-check" aria-label="Zaznacz widoczne wydatki"
+                  title={`Widoczne wydatki bez transferów i podziałów (${visibleExpenses.length})`}
+                  checked={visibleExpenses.length > 0 && checkedExpenses.length === visibleExpenses.length}
+                  indeterminate={checkedExpenses.length > 0 && checkedExpenses.length < visibleExpenses.length}
+                  disabled={savingExpenses || !visibleExpenses.length}
+                  onchange={e => selectVisible(e.currentTarget.checked)} />
+                Data
+              </th>
               <th class="col-account">Konto</th>
               <th class="col-payee">Odbiorca / Opis</th>
               <th class="col-category">Kategoria / Projekt</th>
@@ -2435,13 +2916,23 @@
               <th class="col-balance">Saldo po operacji</th>
             </tr>
           </thead>
-          <tbody>
-            {#each visibleTimeline as item (item.kind === 'transaction' ? item.tx.id : item.kind === 'split' ? `split-${item.tx.accountId}-${item.splitId}` : `assert-${item.assertion.id}`)}
-              {#if item.kind === 'split'}
-                <tr class="tx-row split-row" onclick={() => openEditTransactionDrawer(item.tx)}>
-                  <td class="mono col-date">{item.date.split('T')[0]}</td>
+          <tbody bind:this={ledgerBody}>
+            {#each visibleTimeline as item, i (item.kind==='period'?'period-'+item.date:item.kind === 'transaction' ? item.tx.id : item.kind === 'split' ? `split-${item.tx.accountId}-${item.splitId}` : `assert-${item.assertion.id}`)}
+              {@const newDay = i > 0 && visibleTimeline[i - 1]?.date !== item.date}
+              {#if item.kind==='period'}
+                <tr class="period" tabindex="-1" onclick={()=>togglePeriod(item.date)}>
+                  <td colspan="6"><button aria-expanded={!closed.has(item.date)} class="period-button mono" onclick={e=>{e.stopPropagation();togglePeriod(item.date)}}>
+                    <strong>{closed.has(item.date)?'▸':'▾'} {item.date} ({item.count})</strong>
+                    <span class="pos">+{formatMoney(item.income,filteredSummary.currency)}</span>
+                    <span class="neg">{formatMoney(item.expense,filteredSummary.currency)}</span>
+                    <strong>{formatMoney(item.income+item.expense,filteredSummary.currency,true)}</strong>
+                  </button></td>
+                </tr>
+              {:else if item.kind === 'split'}
+                <tr tabindex="-1" class="tx-row split-row" class:new-day={newDay} onclick={() => openEditTransactionDrawer(item.tx)}>
+                  <td class="mono col-date"><span class="check-space"></span>{item.date.split('T')[0]}</td>
                   <td class="col-account">
-                    <span class="account-pill">{item.tx.account}</span>
+                    <span class="account-pill" style:--bank={bankColor(item.tx.accountId)}>{item.tx.account}</span>
                   </td>
                   <td class="col-payee">
                     <div class="payee-main">{item.payee || '—'}</div>
@@ -2476,12 +2967,13 @@
               {:else if item.kind === 'assert'}
                 {@const a = item.assertion}
                 <tr
-                  class="assert-row {a.passed ? 'passed' : 'failed'}"
+                  tabindex="-1"
+                  class:new-day={newDay} class="assert-row {a.passed ? 'passed' : 'failed'}"
                   onclick={() => openEditAssertDrawer(a)}
                 >
-                  <td class="mono col-date">{a.date}</td>
+                  <td class="mono col-date"><span class="check-space"></span>{a.date}</td>
                   <td class="col-account">
-                    <span class="account-pill">{a.accountName}</span>
+                    <span class="account-pill" style:--bank={bankColor(a.accountId)}>{a.accountName}</span>
                   </td>
                   <td class="col-payee assert-desc">
                     {#if a.passed}
@@ -2502,8 +2994,26 @@
                 </tr>
               {:else}
                 {@const t = item.tx}
-                <tr class="tx-row" onclick={() => openEditTransactionDrawer(t)}>
+                {@const canSelect = selectableExpense(t)}
+                <tr tabindex="-1" class="tx-row" class:new-day={newDay} class:chosen={selectedExpenses.has(t.id)}
+                  oncontextmenu={e=>{e.preventDefault();rowMenu(appState.transactions[t.id],new DOMRect(e.clientX,e.clientY))}}
+                  onclick={(e) => {
+                    if(e.target instanceof Element && e.target.closest('.tx-detail'))return;
+                    if (canSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      toggleExpense(t.id, e.shiftKey);
+                    } else openEditTransactionDrawer(t);
+                  }}>
                   <td class="mono col-date">
+                    {#if canSelect}
+                      <input type="checkbox" class="expense-check" checked={selectedExpenses.has(t.id)}
+                        disabled={savingExpenses} aria-label={`Zaznacz wydatek ${t.payee || t.date}`}
+                        onclick={e => {
+                          e.stopPropagation();
+                          toggleExpense(t.id, e.shiftKey);
+                          e.currentTarget.closest('tr')?.focus({ preventScroll: true });
+                        }} />
+                    {:else}<span class="check-space"></span>{/if}
                     {t.date.split('T')[0]}
                     {#if t.executedAt && t.executedAtPrecision && t.executedAtPrecision !== 'day'}
                       <span class="muted tx-time">{t.executedAt.slice(11, 16)}</span>
@@ -2515,10 +3025,29 @@
                     {/if}
                   </td>
                   <td class="col-account">
-                    <span class="account-pill">{t.account}</span>
+                    <span class="account-pill" style:--bank={bankColor(t.accountId)}>{t.account}</span>
                   </td>
                   <td class="col-payee">
-                    <div class="payee-main">{t.payee || '—'}</div>
+                    <div class="payee-main">
+                      <details class="tx-detail">
+                        <summary title="Rozwiń szczegóły" onclick={e=>e.stopPropagation()}>{t.payee || '—'}</summary>
+                        <div class="detail-body">
+                          <strong>{t.account}</strong> · {t.date.slice(0,10)}
+                          <div>{t.category || 'Bez kategorii'}</div>
+                          {#if t.memo}<div>{t.memo}</div>{/if}
+                          {#if t.externalId}<div class="mono">ID · {t.externalId}</div>{/if}
+                          {#each t.categoryCorrections||[] as correction}
+                            <div>{new Date(correction.at).toLocaleDateString('pl-PL')} · {correction.from||'—'} → {correction.to}</div>
+                          {/each}
+                          <button class="detail-edit" onclick={e=>{e.stopPropagation();openEditTransactionDrawer(t)}}>Edytuj operację</button>
+                        </div>
+                      </details>
+                      {#if merchantKey(t.payee,t.memo)}
+                        <button class="history-btn" title="Historia kontrahenta" aria-label={'Historia · '+(t.payee||t.memo)} onclick={e=>{e.stopPropagation();merchantHistory.show(t)}}>
+                          <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2"/></svg>
+                        </button>
+                      {/if}
+                    </div>
                     {#if t.memo}
                       <div class="payee-memo">{t.memo}</div>
                     {/if}
@@ -2531,17 +3060,16 @@
                       <span class="cat-badge transfer">
                         ⇄ Transfer: {t.transferTarget}
                       </span>
-                    {:else if t.categoryName}
-                      <span class="cat-badge">
-                        <span
-                          class="cat-color-dot"
-                          style="background-color: {t.categoryColor}"
-                        ></span>
-                        {t.categoryName}
-                      </span>
-                    {:else}
-                      <span class="cat-badge uncategorized">Bez kategorii</span>
-                    {/if}
+                    {:else if !t.transferHash && !t.splitId}
+                      <button class="cat-badge quick" style:--category={t.categoryColor} class:uncategorized={!t.categoryName} disabled={savingExpenses}
+                        title="Zmień kategorię (C)" onclick={e=>{
+                          e.stopPropagation();
+                          pickCategory(appState.transactions[t.id],e.currentTarget.getBoundingClientRect());
+                        }}>
+                        <span class="cat-color-dot" style:background={t.categoryColor}></span>
+                        {t.categoryName || 'Bez kategorii'} ⌄
+                      </button>
+                    {:else}<span class="cat-badge">{t.categoryName || 'Bez kategorii'}</span>{/if}
                     {#if t.projectName}
                       <span class="proj-badge">/{t.projectName}</span>
                     {/if}
@@ -2559,25 +3087,29 @@
           </tbody>
         </table>
 
-        {#if ledgerRows.length > visibleRowLimit}
+        {#if displayRows.length > visibleRowLimit}
           <div class="load-more-bar">
             <button
               class="btn btn-secondary"
               onclick={() => (visibleRowLimit += 300)}
             >
-              Pokaż kolejne 300 (wyświetlono {visibleRowLimit} z {ledgerRows.length})
+              Pokaż kolejne 300 (wyświetlono {visibleRowLimit} z {displayRows.length})
             </button>
             <button
               class="btn btn-ghost"
-              onclick={() => (visibleRowLimit = ledgerRows.length)}
+              onclick={() => (visibleRowLimit = displayRows.length)}
             >
-              Pokaż wszystkie ({ledgerRows.length})
+              Pokaż wszystkie ({displayRows.length})
             </button>
           </div>
         {/if}
       </div>
     {:else if activeTab === 'analytics'}
       <div class="view-scroll">
+        {@render reportRates()}
+        {#if reportMissing.length}
+          <div class="rate-alert">Brak kursów dla {reportMissing.join(', ')}. <button onclick={fetchLiveExchangeRates}>Ponów pobieranie</button></div>
+        {:else}
         <AnalyticsView
           accounts={accountsList}
           accountsWithMeta={reconciliation.accountsWithMeta}
@@ -2613,97 +3145,54 @@
             setActiveTab('ledger');
           }}
         />
+        {/if}
+      </div>
+    {:else if activeTab === 'accounts'}
+      <div class="view-scroll">
+        <AccountsView links={bankLinksByAccount} accounts={reconciliation.accountsWithMeta} edit={openEditAccountDrawer} create={openNewAccountDrawer} />
       </div>
     {:else if activeTab === 'categories'}
-      <div class="sync-grid">
-        <section class="panel">
-          <div class="panel-header">
-            <h2>Automatyczne kategorie</h2>
-            <p class="panel-sub">
-              Kolejność: słowa kluczowe przy kategorii, oczywiste sklepy i serwisy (koleo → pociąg, jakdojade → transport),
-              a na końcu kategoria, którą ten sam odbiorca dostał wcześniej. Import z banku robi to samo automatycznie.
-            </p>
-          </div>
-          <label class="muted">
-            <input type="checkbox" bind:checked={autoIncludeUncategorized} />
-            także transakcje oznaczone „Other:Uncategorized”
-          </label>
-          <p>
-            Do uzupełnienia: <strong>{autoSuggestions.length}</strong>
-            <button class="btn btn-primary" disabled={autoSuggestions.length === 0} onclick={applyAutoCategories}>
-              Uzupełnij kategorie
-            </button>
-          </p>
-          {#if autoSuggestions.length > 0}
-            <table class="ledger-table">
-              <thead><tr><th>Data</th><th>Odbiorca</th><th>Kwota</th><th>Kategoria</th><th>Dlaczego</th></tr></thead>
-              <tbody>
-                {#each autoSuggestions.slice(0, 100) as { tx, suggestion } (tx.id)}
-                  <tr>
-                    <td>{tx.date}</td>
-                    <td>{tx.payee || tx.memo || ''}</td>
-                    <td>{tx.amount.toFixed(2)}</td>
-                    <td>{suggestion.category}</td>
-                    <td class="muted">
-                      {suggestion.reason === 'history' ? `jak „${suggestion.match}”` : suggestion.reason === 'mcc' ? `kod branży ${suggestion.match}` : `słowo „${suggestion.match}”`}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <h2>Kategorie</h2>
-            <p class="panel-sub">
-              Opis mówi, co tu należy. Słowa kluczowe (po przecinku) to fragmenty nazwy odbiorcy lub tytułu,
-              które zawsze oznaczają tę kategorię, np. <code>jakdojade, ztm</code>.
-            </p>
-          </div>
-          <table class="ledger-table">
-            <thead><tr><th>Kategoria</th><th>Transakcji</th><th>Opis</th><th>Słowa kluczowe</th><th></th></tr></thead>
-            <tbody>
-              {#each categoriesList as cat (cat.id)}
-                {@const draft = categoryDraft(cat)}
-                <tr>
-                  <td><span class="cat-badge" style="background-color: {cat.color}">{cat.category}</span></td>
-                  <td>{categoryUsage.get(cat.category) ?? 0}</td>
-                  <td>
-                    <input
-                      class="input"
-                      value={draft.description}
-                      oninput={(e) => editCategoryDraft(cat, 'description', e.currentTarget.value)}
-                      placeholder="co tu należy"
-                    />
-                  </td>
-                  <td>
-                    <input
-                      class="input"
-                      value={draft.keywords}
-                      oninput={(e) => editCategoryDraft(cat, 'keywords', e.currentTarget.value)}
-                      placeholder="np. koleo, intercity"
-                    />
-                  </td>
-                  <td>
-                    <button
-                      class="btn"
-                      disabled={draft.description === (cat.description ?? '') && draft.keywords === (cat.keywords ?? []).join(', ')}
-                      onclick={() => saveCategoryDetails(cat)}
-                    >
-                      Zapisz
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </section>
+      <div class="view-scroll">
+        {@render reportRates()}
+        {#if reportMissing.length}
+          <div class="rate-alert">Do wyceny kategorii brakuje kursów dla {reportMissing.join(', ')}. <button onclick={fetchLiveExchangeRates}>Ponów pobieranie</button></div>
+        {:else}
+        <CategoryTree rows={scopedEnrichedTransactions} categories={categoriesList} currency={baseCurrency}
+          convert={convertCurrency} money={formatMoney} drill={(c,from,to)=>{goLedger(c,from,to);filter.type='expense'}} />
+        {/if}
+        <CategoryEditor data={appState} categories={categoriesList} save={commitCategoryEdit} busy={savingExpenses}/>
+        <CategoriesView
+          {trainingCount} {learnedSuggestions} acceptHint={changeOne}
+          transactions={transactionsList}
+          revise={recategorizeSelection}
+          busy={savingExpenses}
+          accounts={appState.accounts}
+          suggest={suggestCategory}
+          open={openEditTransactionDrawer}
+          categories={categoriesList}
+          usage={categoryUsage}
+          suggestions={autoSuggestions}
+          bind:includeUncategorized={autoIncludeUncategorized}
+          draftFor={categoryDraft}
+          edit={editCategoryDraft}
+          save={saveCategoryDetails}
+          apply={applyAutoCategories}
+        />
       </div>
     {:else if activeTab === 'sync'}
       <div class="view-scroll">
         <SyncView
+          wiseTransactions={transactionsList} wiseAsserts={assertsList}
+          wiseDraft={(id,date,amount)=>{
+            openNewTransactionDrawer();
+            txFormAccountId=id;
+            txFormMode=amount>0?'income':'expense';
+            txFormDate=date;
+            txFormAmount=Math.abs(amount);
+            txFormPayee='Wise';
+            txFormMemo='Wise Interest – '+date.slice(0,7);
+            txFormCategory=amount>0?'Income:Other':'';
+          }}
           activeSubTab={syncSubTab}
           {derivedGroupId}
           {deviceId}
@@ -2979,7 +3468,7 @@
                 class="input"
                 placeholder="np. Biedronka, Wise, Allegro..."
                 bind:value={txFormPayee}
-                oninput={suggestFormCategory}
+                oninput={e => suggestFormCategory(e.currentTarget.value)}
               />
             </div>
 
@@ -3050,9 +3539,16 @@
                   bind:value={txFormCategory}
                   oninput={() => (txFormCategoryAuto = null)}
                 />
+                {#if formHint && !txFormCategory}
+                  <button type="button" class="btn btn-secondary" onclick={()=>{if(formHint)txFormCategory=formHint.category}}>
+                    Model proponuje {formHint.category} · podobne operacje ({formHint.support})
+                  </button>
+                {/if}
                 {#if txFormCategoryAuto}
                   <small class="muted">
-                    Podpowiedź: {txFormCategoryAuto.reason === 'history'
+                    Podpowiedź: {txFormCategoryAuto.reason === 'manual'
+                      ? `ręczna korekta dla „${txFormCategoryAuto.match}”`
+                      : txFormCategoryAuto.reason === 'history'
                       ? `jak poprzednio dla „${txFormCategoryAuto.match}”`
                       : txFormCategoryAuto.reason === 'mcc'
                         ? `kod branży ${txFormCategoryAuto.match}`
@@ -3082,6 +3578,7 @@
                 class="input"
                 placeholder="Dodatkowy opis..."
                 bind:value={txFormMemo}
+                oninput={e => suggestFormCategory(txFormPayee, e.currentTarget.value)}
               />
             </div>
 
@@ -3171,14 +3668,37 @@
               </div>
             </div>
 
+            <div class="field-row">
+              <div class="field">
+                <label for="acc-bank">Bank / instytucja</label>
+                <input id="acc-bank" class="input" bind:value={accDetails.bankName} />
+              </div>
+              <div class="field">
+                <label for="acc-holder">Właściciel</label>
+                <input id="acc-holder" class="input" bind:value={accDetails.accountHolder} />
+              </div>
+            </div>
             <div class="field">
-              <label for="acc-desc">Opis / Numer konta / IBAN</label>
-              <input
-                id="acc-desc"
-                type="text"
-                class="input"
-                bind:value={accFormDescription}
-              />
+              <label for="acc-iban">IBAN</label>
+              <input id="acc-iban" autocomplete="off" class="input mono" bind:value={accDetails.iban} />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="acc-number">Lokalny numer rachunku</label>
+                <input id="acc-number" autocomplete="off" class="input mono" bind:value={accDetails.accountNumber} />
+              </div>
+              <div class="field">
+                <label for="acc-bic">BIC / SWIFT</label>
+                <input id="acc-bic" class="input mono" bind:value={accDetails.bic} />
+              </div>
+            </div>
+            <details open={!!accDetails.additionalIbans}>
+              <summary>Dodatkowe numery IBAN</summary>
+              <textarea aria-label="Dodatkowe numery IBAN" class="input mono" rows="2" placeholder="Jeden IBAN w wierszu" bind:value={accDetails.additionalIbans}></textarea>
+            </details>
+            <div class="field">
+              <label for="acc-desc">Opis i historia konta</label>
+              <textarea id="acc-desc" rows="4" class="input" bind:value={accDetails.notes}></textarea>
             </div>
 
             <label class="checkbox-line">
@@ -3281,9 +3801,47 @@
 </div>
 
 <style>
+  @media(min-width:769px){
+    .app-shell.collapsed{grid-template-columns:minmax(0,1fr)}
+    .collapsed .sidebar{display:none}
+    .compact .ledger-table td{padding-block:4px;font-size:12px}
+    .compact .account-row{padding-block:4px}
+    .compact .tx-sources{display:inline;font-size:10px}
+    .compact .payee-memo{display:inline;margin-right:6px}
+  }
+  .rate-info,.worth-dialog header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .rate-info,.rate-alert{font-size:11px;padding:4px 0}
+  .rate-info button,.worth-dialog button{color:var(--accent-primary)}
+  .rate-alert{color:var(--expense)}
+  .report-rates{padding:5px 10px;background:var(--warning-bg);color:var(--text-secondary);font-size:12px}
+  .report-rates button,.rate-alert button{color:var(--accent-primary);margin-left:6px}
+  .worth-dialog{width:min(720px,96vw);max-height:85dvh;margin:auto;padding:16px;border:1px solid var(--border-strong);border-radius:8px;background:var(--bg-surface);color:var(--text-primary)}
+  .worth-dialog::backdrop{background:var(--backdrop-bg)}
+  .worth-dialog table{width:100%;border-collapse:collapse;font-size:12px}
+  .worth-dialog p,.worth-dialog small{color:var(--text-secondary);display:block;margin:4px 0}
+  .worth-dialog td,.worth-dialog th{padding:7px 4px;border-bottom:1px solid var(--border-subtle);text-align:right;font-variant-numeric:tabular-nums}
+  .worth-dialog :is(td,th):first-child{text-align:left}
+  .group-control,.density{display:flex;align-items:center;gap:7px}
+  .group-control{justify-content:space-between;font-size:12px;color:var(--text-secondary);padding:8px}
+  .group-control select{color:inherit;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:5px;padding:4px;font:inherit}
+  .density[aria-pressed=true]{color:var(--accent-primary);background:var(--accent-primary-bg)}
+  .acc-name::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--bank);margin:0 6px 2px 0}
+  .ledger-table .account-pill{background:color-mix(in srgb,var(--bank) 9%,var(--bg-surface));border:0;border-left:3px solid var(--bank);border-radius:4px}
+  .ledger-table .quick{border-color:transparent;background:color-mix(in srgb,var(--category) 11%,var(--bg-surface));cursor:pointer}
+  .ledger-table .quick:hover{border-color:var(--category)}
+  .payee-main{display:flex;align-items:flex-start;gap:6px}
+  .tx-detail{min-width:0;overflow-wrap:anywhere}
+  .tx-detail summary{cursor:pointer;font-weight:600;list-style:none}
+  .tx-detail summary::before{content:'›';display:inline-block;margin-right:6px;color:var(--text-muted)}
+  .tx-detail[open] summary::before{transform:rotate(90deg)}
+  .history-btn{color:var(--text-muted);padding:1px 3px;display:inline-flex}
+  .history-btn:hover,.tx-detail summary:hover,.detail-edit{color:var(--accent-primary)}
+  .detail-body{padding:10px;margin:6px 0;border-radius:6px;background:var(--bg-elevated);font-size:12px;line-height:1.6;max-width:380px;color:var(--text-secondary)}
+  .detail-edit{margin-top:5px;font-weight:600}
+  .ledger-table td.mono{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
   .app-shell {
     display: grid;
-    grid-template-columns: 320px 1fr;
+    grid-template-columns: 320px minmax(0,1fr);
     height: 100vh;
     width: 100vw;
     overflow: hidden;
@@ -3336,7 +3894,7 @@
     font-size: 12px;
     font-weight: 600;
     padding: 4px 9px;
-    border-radius: 5px;
+    border-radius: var(--radius-btn);
     background: var(--bg-elevated);
     color: var(--text-primary);
     border: 1px solid var(--border-strong);
@@ -3346,9 +3904,13 @@
   }
 
   .net-worth-panel {
-    padding: 16px 18px;
-    background: var(--nw-gradient);
-    border-bottom: 1px solid var(--border-subtle);
+    padding: 13px 15px;
+    margin:10px 12px;
+    border-radius:10px;
+    background:linear-gradient(115deg,var(--nw-bg),var(--bg-surface));
+    border:1px solid var(--border-subtle);
+    box-shadow:0 2px 5px #00000005;
+    overflow-wrap:anywhere;
   }
 
   .nw-header {
@@ -3395,14 +3957,14 @@
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
-    border-radius: 4px;
+    border-radius: var(--radius-btn);
     padding: 3px 6px;
     font-size: 11px;
     max-width: 92px;
   }
 
   .nw-value {
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 600;
     letter-spacing: -0.03em;
     line-height: 1.2;
@@ -3415,6 +3977,7 @@
   }
 
   .nw-meta {
+    flex-wrap:wrap;
     margin-top: 4px;
     font-size: 12px;
     color: var(--text-secondary);
@@ -3430,20 +3993,28 @@
   }
 
   .acc-group-header {
-    font-size: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
     color: var(--text-muted);
     padding: 12px 8px 4px;
   }
 
+  .acc-group-header::after {
+    content: '';
+    flex: 1;
+    border-top: 1px solid var(--border-subtle);
+  }
   .account-row {
     width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-btn);
     margin-bottom: 2px;
     text-align: left;
     cursor: pointer;
@@ -3509,6 +4080,7 @@
     padding: 2px 4px;
     border-radius: 4px;
   }
+  .account-row:focus-within .acc-edit-btn,
   .account-row:hover .acc-edit-btn {
     opacity: 1;
   }
@@ -3577,7 +4149,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 24px;
+    padding: 10px 14px;
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border-subtle);
     gap: 20px;
@@ -3594,8 +4166,8 @@
   }
 
   .nav-tab {
-    padding: 8px 16px;
-    border-radius: 6px;
+    padding: 8px 9px;
+    border-radius: var(--radius-btn);
     font-weight: 600;
     font-size: 13px;
     color: var(--text-secondary);
@@ -3609,8 +4181,8 @@
     background: var(--bg-elevated);
   }
   .nav-tab.active {
-    color: var(--text-primary);
-    background: var(--bg-active);
+    color: var(--accent-primary);
+    background: var(--accent-primary-bg);
   }
 
   .sync-pill {
@@ -3641,7 +4213,7 @@
   /* BUTTONS & INPUTS */
   .btn {
     padding: 7px 13px;
-    border-radius: 6px;
+    border-radius: var(--radius-btn);
     font-weight: 600;
     font-size: 13px;
     transition: background 0.12s ease;
@@ -3686,7 +4258,7 @@
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
     padding: 7px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-btn);
     font-size: 13px;
   }
 
@@ -3794,6 +4366,15 @@
     gap: 8px;
   }
 
+  @media (min-width: 769px) {
+    .extra-filters select {
+      flex: 1 1 132px;
+      padding-inline: 5px;
+      min-width: 132px;
+      max-width: 240px;
+    }
+  }
+
   .filter-inputs {
     display: flex;
     gap: 8px;
@@ -3817,13 +4398,47 @@
     width: 138px;
   }
 
+  .filter-inputs .filtered {
+    border-color: var(--accent-primary);
+    background-color: var(--accent-primary-bg);
+  }
+
   .summary-strip {
     display: flex;
-    gap: 20px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 22px;
     font-size: 12px;
     color: var(--text-secondary);
-    padding-top: 4px;
+    padding-top: 7px;
     border-top: 1px solid var(--border-subtle);
+  }
+
+  .summary-strip .btn-ghost {
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--accent-primary);
+  }
+
+  .summary-strip span {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 7px;
+  }
+
+  .summary-strip strong {
+    font: 600 13px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .net-result {
+    margin-left: auto;
+    font-weight: 600;
+    padding: 3px 9px;
+    background: var(--bg-elevated);
+    border-radius: var(--radius-btn);
   }
 
   /* LEDGER TABLE */
@@ -3840,6 +4455,10 @@
     font-size: 13px;
   }
 
+  .period-select {font:inherit;color:inherit;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:5px;padding:3px}
+  .ledger-table tr.period{display:table-row;background:var(--bg-elevated)}
+  .period-button{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;width:100%;background:none;color:inherit;border:0;cursor:pointer}
+  .period-button strong:first-child{margin-right:auto}
   .ledger-table thead {
     position: sticky;
     inset-block-start: 0;
@@ -3847,7 +4466,15 @@
     background: var(--bg-elevated);
   }
 
+  .ledger-table th :global(.column-grip) {
+    position:absolute;right:0;top:0;width:8px;height:100%;border:0;border-right:1px solid var(--border-subtle);
+    padding:0;background:transparent;cursor:col-resize;touch-action:none
+  }
+  .ledger-table th :global(.column-grip:hover), .ledger-table th :global(.column-grip:focus-visible) {
+    border-right:2px solid var(--accent-primary)
+  }
   .ledger-table th {
+    position:relative;
     text-align: left;
     padding: 9px 14px;
     font-size: 11px;
@@ -3877,8 +4504,22 @@
     font-size: 0.7em;
     color: var(--warning, #b45309);
   }
+  .expense-check, .check-space {
+    display: inline-block;
+    width: 15px;
+    height: 15px;
+    margin-right: 5px;
+    vertical-align: middle;
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+  }
+  .ledger-table .new-day td { border-top: 1px solid var(--border-strong); }
+  .ledger-table .chosen { background: var(--bg-active); box-shadow: inset 3px 0 var(--accent-primary); }
+  .ledger-table .chosen:hover { background: var(--bg-active); }
+  .ledger-table td.col-amount { font-weight: 600; }
+  .ledger-table td.col-balance { color: var(--text-secondary); font-size: 12px; }
   .col-date {
-    width: 108px;
+    width: 135px;
     white-space: nowrap;
     color: var(--text-secondary);
   }
@@ -3901,6 +4542,13 @@
     background: var(--bg-active);
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .ledger-table tr[tabindex] { scroll-margin-block: 42px; }
+  .ledger-table tr[tabindex]:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: -2px;
+    background: var(--bg-active);
   }
 
   .tx-row {
@@ -3967,6 +4615,7 @@
   }
 
   .cat-badge {
+    border: 1px solid var(--border-subtle);
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -3976,6 +4625,7 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
   }
+  .quick:hover,.quick:focus-visible {border-color:var(--accent-primary);cursor:pointer}
   .cat-badge.transfer {
     background: var(--accent-primary-bg);
     color: var(--accent-primary);
@@ -3986,9 +4636,9 @@
   }
 
   .cat-color-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+    width: 5px;
+    height: 12px;
+    border-radius: 2px;
     flex-shrink: 0;
   }
 
@@ -4018,17 +4668,6 @@
 
   /* ANALYTICS & SYNC GRIDS */
   .analytics-grid,
-  .sync-grid {
-    flex: 1;
-    overflow-y: auto;
-    padding: 20px;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 20px;
-    align-items: start;
-    align-content: start;
-  }
-
   .analytics-range-panel,
   .analytics-cashflow-panel {
     grid-column: 1 / -1;
@@ -4558,7 +5197,7 @@
 
   .mode-btn {
     padding: 7px;
-    border-radius: 4px;
+    border-radius: var(--radius-btn);
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -4788,8 +5427,7 @@
     .drawer-panel {
       overscroll-behavior: contain;
     }
-    .analytics-grid,
-    .sync-grid {
+    .analytics-grid {
       flex: none;
       overflow: visible;
       padding: 6px;
@@ -4850,10 +5488,26 @@
       width: auto;
     }
     .summary-strip {
-      flex-wrap: wrap;
-      gap: 4px 14px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px 12px;
+    }
+    .summary-strip strong {
+      font-size: 12px;
+    }
+    .summary-strip span:nth-child(even) {
+      justify-content: flex-end;
+    }
+    .net-result {
+      padding: 2px 5px;
     }
 
+    .compact .ledger-table tr.tx-row{padding-block:4px;gap:0 6px;font-size:12px}
+    .compact .account-row{padding-block:4px}
+    .tx-detail summary{overflow:hidden;text-overflow:ellipsis}
+    .detail-body,.tx-detail[open] summary{white-space:normal}
+    .history-btn{padding:3px 6px}
+    .ledger-table .quick{white-space:normal;text-align:left;overflow-wrap:anywhere;max-width:100%}
     /* Ledger table as stacked cards */
     .ledger-container {
       flex: none;
@@ -4867,6 +5521,8 @@
     .ledger-table tbody {
       display: block;
     }
+    .ledger-table tr.period{display:block}
+    .ledger-table tr:has(.tx-detail[open]){grid-template-areas:"payee payee" "cat amount" "cat balance" "meta meta"}
     .ledger-table tr {
       display: grid;
       grid-template-columns: 1fr auto;
@@ -4885,6 +5541,10 @@
       width: auto;
       min-width: 0;
     }
+    .ledger-table .new-day td { border-top: none; }
+    .ledger-table .new-day { border-top: 1px solid var(--border-strong); }
+    .expense-check { width: 19px; height: 19px; }
+    .check-space { display: none; }
     .ledger-table td.col-payee {
       grid-area: payee;
       overflow: hidden;
@@ -4971,7 +5631,7 @@
     font-weight: 700;
     color: var(--accent-primary);
     padding: 2px 6px;
-    border-radius: 0;
+    border-radius: var(--radius-btn);
     border: 1px solid var(--border-subtle);
   }
   .sb-preset-add:hover {
@@ -4985,7 +5645,7 @@
   }
   .preset-chip {
     padding: 4px 9px;
-    border-radius: 0;
+    border-radius: var(--radius-btn);
     border: 1px solid var(--border-subtle);
     font-size: 11.5px;
     font-weight: 600;
@@ -5053,54 +5713,13 @@
     display: none;
   }
 
-  /* Sharp architectural overrides (Asahi Terminal dark / McKinsey Report light) */
-  .net-worth-panel {
-    background: var(--hero-bg);
-    color: var(--hero-fg);
-    border-radius: 0;
-    margin: 0;
-    border: none;
-    border-bottom: 1px solid var(--hero-border);
-    border-top: 2px solid var(--hero-accent);
-    box-shadow: none;
-  }
-  .net-worth-panel .nw-label,
-  .net-worth-panel .nw-meta,
-  .net-worth-panel .nw-subvalue,
-  .net-worth-panel .nw-eye {
-    color: var(--hero-muted);
-  }
-  .net-worth-panel .nw-value {
-    color: var(--hero-fg);
-  }
-  .net-worth-panel .currency-select {
-    background: var(--hero-chip-bg);
-    color: var(--hero-fg);
-    border-color: var(--hero-chip-border);
-    border-radius: 0;
-  }
-  .net-worth-panel .currency-select option {
-    color: var(--text-primary);
-    background: var(--bg-surface);
-  }
-
   .panel,
-  .btn,
-  .input,
-  .account-row,
-  .nav-tab,
   .drawer-panel,
-  .account-pill,
-  .cat-badge,
   .sync-pill,
-  .mode-btn,
-  .assert-badge,
   .kpi-card,
   .reconcile-banner,
   .reconcile-item,
   .status-toast,
-  .icon-btn,
-  .close-btn,
   .brand-dot,
   .acc-dot,
   .mobile-fab {
@@ -5131,6 +5750,25 @@
       overflow-x: auto;
       scrollbar-width: none;
       max-width: 100vw;
+    }
+    .mobile-preset-strip .preset-chip {
+      flex: 1 0 96px;
+      min-width: 0;
+      height: 34px;
+      padding: 0 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      line-height: 1.2;
+      font-size: 12px;
+    }
+    .mobile-preset-strip .preset-chip svg { flex: none; }
+    .mobile-preset-strip .preset-chip span {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .mobile-preset-strip::-webkit-scrollbar {
       display: none;
@@ -5172,7 +5810,7 @@
     .mnav-add {
       width: 40px;
       height: 36px;
-      border-radius: 0;
+      border-radius: var(--radius-btn);
       background: var(--accent-primary);
       color: var(--accent-primary-fg);
       font-size: 22px;

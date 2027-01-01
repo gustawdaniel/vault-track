@@ -94,3 +94,15 @@ describe('createCategorizer', () => {
         expect(once({ payee: 'Top-Up by *3337', amount: 50 })).toBeNull();
     });
 });
+
+it('uses a synced manual correction ahead of historical imports for the same payment direction', () => {
+    const tx = {payee:'Bistro', amount:-10, category:'Food'};
+    const suggest = createCategorizer([{category:'Food'},{category:'Restaurants'}], [
+        tx, tx, tx,
+        {...tx, category:'Restaurants/Trip', categoryCorrections:[
+            {at:123, payee:'Bistro',direction:'out', from:'Food',to:'Restaurants'},
+        ]},
+    ]);
+    expect(suggest(tx)).toMatchObject({category:'Restaurants', reason:'manual'});
+    expect(suggest({...tx,amount:20})).toBeNull();
+});

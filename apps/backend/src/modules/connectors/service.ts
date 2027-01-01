@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Client, InStatement } from '@libsql/client';
 import { buildEventMaterializeStatements, executeInChunks, withUnusedEventIds } from '../sync/materializer';
-import { cashAccountFor, isCashWithdrawal, ownTransferCategory } from './accountMapping';
+import { accountNumbers, cashAccountFor, isCashWithdrawal, ownTransferCategory } from './accountMapping';
 import { CategoryDefinition, createCategorizer, isMeaningfulCategory } from './categorize';
 import { ExecutedAtPrecision, ExecutedAtSource, knowsExecutionBetter, withDates } from '../sync/dates';
 
@@ -506,9 +506,9 @@ async function cashSides(
 /** Tells moves between the user's own accounts by the account number the bank gives (accountMapping.ts). */
 async function loadOwnTransfers(db: Client, groupId: string) {
     const accounts = (await db.execute({
-        sql: `SELECT id, name, currency, description FROM accounts WHERE group_id = ?`,
+        sql: `SELECT id, name, currency, description, data_json FROM accounts WHERE group_id = ?`,
         args: [groupId],
-    })).rows.map((row: any) => ({ id: String(row.id), name: String(row.name), currency: row.currency, description: row.description }));
+    })).rows.map((row: any) => ({ id: String(row.id), name: String(row.name), currency: row.currency, description: row.description, ...accountNumbers(row.data_json) }));
     return (accountId: string, tx: { amount: number; currency?: string | null; raw?: any }) => ownTransferCategory(accountId, tx, accounts);
 }
 
@@ -531,13 +531,20 @@ export async function loadCategorizer(db: Client, groupId: string) {
         };
     });
     const history = await db.execute({
-        sql: `SELECT payee, category, amount FROM transactions
+        sql: `SELECT payee, memo, category, amount, split_id,
+                     json_extract(data_json, '$.categoryCorrections') AS corrections,
+                     json_extract(data_json, '$.transferHash') AS transfer_hash
+              FROM transactions
               WHERE group_id = ? AND category IS NOT NULL AND category != ''`,
         args: [groupId],
     });
     return createCategorizer(
         definitions,
-        history.rows.map((row: any) => ({ payee: row.payee, category: row.category, amount: Number(row.amount) })),
+        history.rows.map((row: any) => ({
+            payee: row.payee, memo: row.memo, category: row.category, amount: Number(row.amount),
+            splitId: row.split_id, transferHash: row.transfer_hash,
+            categoryCorrections: row.corrections ? JSON.parse(row.corrections) : undefined,
+        })),
     );
 }
 

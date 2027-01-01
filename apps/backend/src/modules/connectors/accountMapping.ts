@@ -19,6 +19,9 @@ export interface VaultAccountInfo {
     name: string;
     currency?: string | null;
     description?: string | null;
+    iban?: string;
+    additionalIbans?: string[];
+    accountNumber?: string;
     /** already fed by another consent: never guessed by currency (two Wise profiles both have EUR) */
     fedElsewhere?: boolean;
 }
@@ -31,6 +34,21 @@ export interface AccountMapping {
 
 function compact(value?: string | null): string {
     return String(value ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+}
+
+export function accountNumbers(json: string) {
+    const { iban, accountNumber, additionalIbans } = JSON.parse(json || '{}');
+    return { iban, accountNumber, additionalIbans };
+}
+
+function numbers(account: VaultAccountInfo): string[] {
+    return [account.iban, account.accountNumber, ...(account.additionalIbans ?? [])]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(numberKey);
+}
+
+function hasNumber(account: VaultAccountInfo, key: string): boolean {
+    const explicit = numbers(account);
+    return explicit.length ? explicit.includes(key) : compact(account.description).includes(key);
 }
 
 /** The account number without the IBAN country code, so "PL22 1140…" matches "22 1140…" in a description. */
@@ -56,7 +74,7 @@ export function ownTransferCategory(
     const side = Number(tx.amount) < 0 ? tx.raw?.creditor_account : tx.raw?.debtor_account;
     const key = numberKey(side?.iban || side?.other?.identification || '');
     if (key.length < 16) return null; // short local numbers could match by chance
-    const matches = vault.filter((a) => compact(a.description).includes(key));
+    const matches = vault.filter((a) => hasNumber(a, key));
     if (matches.some((a) => a.id === accountId)) return null;
     const found = matches.filter((a) => !tx.currency || !a.currency || sameCurrency(a.currency, tx.currency));
     return found.length === 1 ? `[${found[0]!.name}]` : null;
@@ -96,11 +114,9 @@ export function mapBankAccounts(
     const usedVault = new Set<string>();
 
     for (const account of vault) {
-        const description = compact(account.description);
-        if (!description) continue;
         const matches = bank.filter((b) => {
             const key = numberKey(b.identifier);
-            return key.length >= 8 && description.includes(key) && !usedBank.has(b.uid);
+            return key.length >= 8 && hasNumber(account, key) && !usedBank.has(b.uid);
         });
         const chosen = matches.length > 1
             ? matches.find((b) => sameCurrency(b.currency, account.currency))
@@ -116,7 +132,7 @@ export function mapBankAccounts(
         (a) => !usedVault.has(a.id)
             && !a.fedElsewhere
             // an account with its own number in the description is matched by that number or not at all
-            && !/\d{10,}/.test(compact(a.description))
+            && !numbers(a).length && !/\d{10,}/.test(compact(a.description))
             && brands.some((brand) => a.name.toLowerCase().includes(brand)),
     );
     for (const account of named) {

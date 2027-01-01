@@ -3,8 +3,9 @@
  *
  * Order of evidence:
  *  1. keywords the user wrote on a category (Category.keywords),
- *  2. the category the user already gave to the same payee (history; a clear majority is required),
- *  3. built-in keywords for obvious merchants (only for categories that exist in the group).
+ *  2. explicit corrections for the same merchant and direction, unless they disagree,
+ *  3. the category the user already gave to the same payee (history; a clear majority is required),
+ *  4. built-in keywords for obvious merchants (only for categories that exist in the group).
  *
  * The web app has a copy of this module (apps/svelte/src/lib/categorize.ts); keep the two in step.
  */
@@ -14,7 +15,18 @@ export interface CategoryDefinition {
     keywords?: string[];
 }
 
+export interface CategoryCorrection {
+    at: number;
+    payee: string;
+    direction: 'in' | 'out';
+    from: string;
+    to: string;
+}
+
 export interface CategorizedTransaction {
+    categoryCorrections?: CategoryCorrection[];
+    splitId?: string | null;
+    transferHash?: string | null;
     payee?: string | null;
     memo?: string | null;
     category?: string | null;
@@ -24,7 +36,7 @@ export interface CategorizedTransaction {
 
 export interface CategorySuggestion {
     category: string;
-    reason: 'keyword' | 'history' | 'mcc' | 'default';
+    reason: 'keyword' | 'manual' | 'history' | 'mcc' | 'default';
     match: string;
 }
 
@@ -131,6 +143,14 @@ export function payeeKey(payee?: string | null): string {
         .join(' ');
 }
 
+/** Some terminals repeat the merchant before the branch address. Avoid fuzzy prefix matches here. */
+export function merchantKey(payee?: string | null, memo?: string | null): string {
+    const name = payee?.trim() || memo?.trim()?.replace(/\s+\p{L}+\s+POL\s+\d{4}-\d{2}-\d{2}$/iu, '');
+    const key = payeeKey(name);
+    const [first, second] = key.split(' ');
+    return first && first.length >= 5 && first === second ? first : key;
+}
+
 function escapeRegExp(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -165,15 +185,26 @@ export function createCategorizer(
         .filter(([, category]) => existing.size === 0 || existing.has(category))
         .map(([keyword, category]) => [clean(keyword), category] as [string, string]);
 
+    const corrections = new Map<string, Set<string>>();
     const byPayee = new Map<string, HistoryEntry>();
     for (const tx of history) {
         // a move to one of my accounts ("[Millennium Bank]") is learned too, but suggested only when it is clear
         if (!isMeaningfulCategory(tx.category) && !isOwnTransfer(tx.category)) continue;
         const key = payeeKey(tx.payee);
         const dir = direction(tx.amount);
-        if (key.length < 3 || !dir) continue;
-        const entry = byPayee.get(key) ?? { counts: { in: new Map(), out: new Map() } };
+        if (!dir) continue;
         const category = tx.category!.split('/')[0]!;
+        const last = tx.categoryCorrections?.at(-1);
+        if (last && !tx.splitId && !tx.transferHash && last.direction === dir &&
+            last.to === category && existing.has(category) && isMeaningfulCategory(category) &&
+            merchantKey(last.payee) === merchantKey(tx.payee, tx.memo)) {
+            const id = dir + ':' + merchantKey(tx.payee, tx.memo);
+            const choices = corrections.get(id) ?? new Set<string>();
+            choices.add(category);
+            corrections.set(id, choices);
+        }
+        if (key.length < 3) continue;
+        const entry = byPayee.get(key) ?? { counts: { in: new Map(), out: new Map() } };
         entry.counts[dir].set(category, (entry.counts[dir].get(category) ?? 0) + 1);
         byPayee.set(key, entry);
     }
@@ -215,6 +246,13 @@ export function createCategorizer(
         // the user's keywords match anywhere ("grawitacja" in "stacjagrawitacja.pl"), built-in ones as whole words
         for (const [keyword, category] of userKeywords) {
             if (text.includes(keyword)) return { category, reason: 'keyword', match: keyword };
+        }
+        const dir = direction(tx.amount);
+        const merchant = merchantKey(tx.payee, tx.memo);
+        const manual = dir && merchant.length >= 3 ? corrections.get(dir + ':' + merchant) : undefined;
+        if (manual) {
+            if (manual.size !== 1) return null;
+            return { category: [...manual][0]!, reason: 'manual', match: merchant };
         }
         const history = fromHistory(tx.payee, tx.amount);
         if (history) return history;

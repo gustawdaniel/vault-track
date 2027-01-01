@@ -34,7 +34,15 @@ export interface Account {
   name: string;
   type: AccountType;
   currency: Currency;
+  /** Legacy representation for older clients and transfer matching. */
   description?: string;
+  notes?: string;
+  bankName?: string;
+  accountHolder?: string;
+  accountNumber?: string;
+  iban?: string;
+  additionalIbans?: string[];
+  bic?: string;
   order?: number;
   hidden?: boolean;
   externalId?: string;
@@ -44,6 +52,7 @@ export interface Account {
 }
 
 export interface Transaction {
+  categoryCorrections?: import('./categorize').CategoryCorrection[];
   id: string;
   account: string;
   accountId: string;

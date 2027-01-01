@@ -98,3 +98,15 @@ describe('ownTransferCategory', () => {
         expect(ownTransferCategory('company', { amount: -5 }, vault)).toBeNull();
     });
 });
+
+it('matches structured numbers, excluding stale digits in notes and partial matches', () => {
+    const vault = [{id:'a', name:'Bank', currency:'PLN', iban:'PL00114020040000350279910001',
+        additionalIbans:['LT123456789012345678'], accountNumber:'012345678',
+        description:'old 9876543210123456'}];
+    const mapped = (identifier: string) => mapBankAccounts('Bank', [{uid:'1', identifier}], vault);
+    expect(mapped('00114020040000350279910001')).toHaveLength(1);
+    expect(mapped('012345678')).toHaveLength(1);
+    expect(mapped('9876543210123456')).toHaveLength(0);
+    expect(mapped('350279910001')).toHaveLength(0);
+    expect(ownTransferCategory('b', {amount:-1, raw:{creditor_account:{iban:'LT123456789012345678'}}},vault)).toBe('[Bank]');
+});

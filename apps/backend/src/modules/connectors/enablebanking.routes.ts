@@ -14,7 +14,7 @@ import {
     syncEnableBankingLink,
 } from './enablebanking';
 
-import { mapBankAccounts } from './accountMapping';
+import { accountNumbers, mapBankAccounts } from './accountMapping';
 import { extractSyncGroupId } from '../../utils/syncGroup';
 
 const DEFAULT_REDIRECT_URL = 'https://api.vaulttrack.org/api/connectors/enablebanking/callback';
@@ -130,7 +130,7 @@ async function applySessionMapping(link: any, accounts: EnableBankingAccount[]) 
         args: [link.provider_accounts_json, String(link.id)],
     });
     const vault = (await db.execute({
-        sql: `SELECT a.id, a.name, a.currency, a.description,
+        sql: `SELECT a.id, a.name, a.currency, a.description, a.data_json,
                      EXISTS (SELECT 1 FROM connector_links l
                              WHERE l.group_id = a.group_id AND l.vaulttrack_account_id = a.id AND l.status = 'authorized'
                                AND l.provider_account_id IS NOT NULL AND l.session_id != ?) AS fed_elsewhere
@@ -145,6 +145,7 @@ async function applySessionMapping(link: any, accounts: EnableBankingAccount[]) 
             name: String(v.name),
             currency: v.currency,
             description: v.description,
+            ...accountNumbers(v.data_json),
             fedElsewhere: Number(v.fed_elsewhere) === 1,
         })),
     );

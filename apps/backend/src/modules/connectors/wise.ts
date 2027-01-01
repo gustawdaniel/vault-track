@@ -59,6 +59,8 @@ export async function registerWise(app:FastifyInstance,db:Client,fixed:Link[],sc
             PRIMARY KEY(owner,accountId),UNIQUE(owner,profile,balanceId));
         CREATE TABLE IF NOT EXISTS wise_snapshots(owner TEXT,profile TEXT,balanceId TEXT,accountId TEXT,currency TEXT,
             day TEXT,observed INTEGER,worth REAL,state TEXT,PRIMARY KEY(owner,profile,balanceId,day));
+        CREATE TABLE IF NOT EXISTS wise_last_hook(owner TEXT,profile TEXT,balanceId TEXT,event TEXT,received INTEGER,
+            PRIMARY KEY(owner,profile,balanceId,event));
         CREATE TABLE IF NOT EXISTS wise_deliveries(id TEXT PRIMARY KEY,received INTEGER);`);
     async function links(owner?:string){
         const result=fixed.filter(l=>!owner||l.owner===owner);
@@ -102,7 +104,8 @@ export async function registerWise(app:FastifyInstance,db:Client,fixed:Link[],sc
         const accounts=await Promise.all(connections.map(async l=>{
             let stale=false;
             try{await capture(l)}catch{stale=true}
-            return {accountId:l.accountId,currency:l.currency,fixed:l.fixed,stale,history:await history(l)};
+            const hooks=await db.execute({sql:'SELECT event,received FROM wise_last_hook WHERE owner=? AND profile=? AND balanceId=? ORDER BY received DESC',args:[owner,l.profile,l.balanceId]});
+            return {accountId:l.accountId,currency:l.currency,fixed:l.fixed,stale,hooks:hooks.rows,history:await history(l)};
         }));
         return {accounts,canConnect:!!key&&ledger};
     });
@@ -149,7 +152,8 @@ export async function registerWise(app:FastifyInstance,db:Client,fixed:Link[],sc
             if(!owner||!input.success)return reply.code(400).send({error:'Invalid connection'});
             const args=[owner,input.data.accountId];
             if(fixed.some(l=>l.owner===owner&&l.accountId===args[1]))return reply.code(409).send({error:'Managed by server'});
-            await db.batch(['wise_links','wise_snapshots'].map(table=>({sql:'DELETE FROM '+table+' WHERE owner=? AND accountId=?',args})),'write');
+            await db.batch([{sql:'DELETE FROM wise_last_hook WHERE (owner,profile,balanceId) IN (SELECT owner,profile,balanceId FROM wise_links WHERE owner=? AND accountId=?)',args},
+                ...['wise_links','wise_snapshots'].map(table=>({sql:'DELETE FROM '+table+' WHERE owner=? AND accountId=?',args}))],'write');
             return {success:true};
         });
     }
@@ -174,7 +178,11 @@ export async function registerWise(app:FastifyInstance,db:Client,fixed:Link[],sc
                 (payment||(credit&&balanceId==null)||l.balanceId===String(balanceId)));
             const id=hash(raw.toString('utf8'));
             if(matched.length&&(await db.execute({sql:'INSERT OR IGNORE INTO wise_deliveries VALUES(?,?)',args:[id,Date.now()]})).rowsAffected){
-                const results=await Promise.allSettled(matched.map(capture));
+                const results=await Promise.allSettled(matched.map(async l=>{
+                    await capture(l);
+                    await db.execute({sql:'INSERT OR REPLACE INTO wise_last_hook VALUES(?,?,?,?,?)',
+                        args:[l.owner,l.profile,l.balanceId,event.event_type,Date.now()]});
+                }));
                 if(results.some(r=>r.status==='rejected')){
                     await db.execute({sql:'DELETE FROM wise_deliveries WHERE id=?',args:[id]});
                     return reply.code(503).send();

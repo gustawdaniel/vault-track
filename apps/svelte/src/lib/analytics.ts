@@ -127,7 +127,7 @@ export function lookupHistoricalRate(
     }
     if (prior) return prior;
   }
-  return liveRates[currency] || 1;
+  return liveRates[currency] || NaN;
 }
 
 export function convertAtMonth(
@@ -141,7 +141,7 @@ export function convertAtMonth(
   if (from === to) return amount;
   const fromRate = lookupHistoricalRate(historyRates, liveRates, month, from);
   const toRate = lookupHistoricalRate(historyRates, liveRates, month, to);
-  if (!fromRate || !toRate) return amount;
+  if (!fromRate || !toRate) return amount===0?0:NaN;
   return (amount / fromRate) * toRate;
 }
 

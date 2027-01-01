@@ -1,4 +1,6 @@
 <script lang="ts">
+  import WisePanel from './WisePanel.svelte';
+  import type {Transaction,Assert} from '../lib/types';
   import { formatMoney, type ComputedAccountWithMeta } from '../lib/engine';
 
   export interface SyncBankLink {
@@ -36,6 +38,9 @@
   }
 
   interface Props {
+    wiseTransactions: Transaction[];
+    wiseAsserts: Assert[];
+    wiseDraft: (id:string,date:string,amount:number)=>void;
     activeSubTab: 'banks' | 'device' | 'mcp';
     derivedGroupId: string;
     deviceId: string;
@@ -83,6 +88,7 @@
   }
 
   let {
+    wiseTransactions,wiseAsserts,wiseDraft,
     activeSubTab,
     derivedGroupId,
     deviceId,
@@ -179,6 +185,11 @@
   </div>
 
   {#if activeSubTab === 'banks'}
+    {#if derivedGroupId}
+      {#key derivedGroupId}
+        <WisePanel group={derivedGroupId} url={backendUrl} accounts={accountsById} transactions={wiseTransactions} asserts={wiseAsserts} draft={wiseDraft}/>
+      {/key}
+    {/if}
     <div class="section-bar">
       <span class="sub-text">Aktywne połączenia bankowe PSD2 (Enable Banking)</span>
       <div class="bar-btns">

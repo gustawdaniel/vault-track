@@ -328,6 +328,7 @@ export async function loadInitialState(): Promise<{ state: AppState; eventCount:
 export async function recordEvents(
   currentState: AppState,
   items: Array<{ type: AppEvent['type']; payload: any }>,
+  checkCurrent?: (state: AppState) => void,
 ): Promise<{ nextState: AppState; events: AppEvent[] }> {
   if (items.length === 0) return { nextState: currentState, events: [] };
 
@@ -347,6 +348,7 @@ export async function recordEvents(
 
   const written = await writeAtomically(async (tx) => {
     const { state, stored } = await storedState(tx, currentState);
+    checkCurrent?.(state);
     for (const ev of events) {
       void tx.objectStore('events').put(ev);
       applyEventMutable(state, ev);
