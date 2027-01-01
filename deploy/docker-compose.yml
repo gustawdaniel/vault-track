@@ -36,6 +36,11 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL}
+      - WISE_STORAGE_KEY=${WISE_STORAGE_KEY:-}
+      - WISE_GROUP_HASH=${WISE_GROUP_HASH:-}
+      - WISE_PROFILE_ID=${WISE_PROFILE_ID:-}
+      - WISE_API_TOKEN=${WISE_API_TOKEN:-}
+      - WISE_ACCOUNTS=${WISE_ACCOUNTS:-}
       - ENABLE_BANKING_APP_ID=bdd4e33f-494a-469b-ac5c-5f269c4f4410
       - ENABLE_BANKING_PRIVATE_KEY_PATH=/secrets/enablebanking/bdd4e33f-494a-469b-ac5c-5f269c4f4410.pem
       - ENABLE_BANKING_REDIRECT_URL=https://api.vaulttrack.org/api/connectors/enablebanking/callback

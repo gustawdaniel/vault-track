@@ -124,6 +124,14 @@ jobs:
               mv "$tmp" .env
               chmod 600 .env
             }
+            # Keep the Wise encryption key on the VPS across image replacements.
+            set -e
+            if ! grep -q '^WISE_STORAGE_KEY=.' .env; then
+              wise_key="$(openssl rand -hex 32)"
+              test "${#wise_key}" -eq 64
+              update_env WISE_STORAGE_KEY "$wise_key"
+              unset wise_key
+            fi
             update_env OPENAI_API_KEY "$OPENAI_API_KEY"
             update_env ADMIN_EMAIL "$ADMIN_EMAIL"
             update_env ADMIN_TOKEN_SECRET "$ADMIN_TOKEN_SECRET"

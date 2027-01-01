@@ -10,6 +10,7 @@
     "main": "dist/server.js",
     "scripts": {
         "dev": "tsx watch src/server.ts",
+        "wise:local": "tsx src/cli/wise-local.ts",
         "build": "tsc",
         "start": "node dist/server.js",
         "lint": "eslint . --fix",

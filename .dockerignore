@@ -9,3 +9,9 @@ dist
 *.avif
 *.webp
 *.sqlite*
+
+**/.env
+**/.env.*
+private/
+**/secrets/
+**/local.db*

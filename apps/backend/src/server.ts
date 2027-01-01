@@ -12,7 +12,8 @@ import { syncRoutes } from './modules/sync/routes';
 import { connectorRoutes } from './modules/connectors/routes';
 import { enableBankingRoutes, startBankSyncSchedule } from './modules/connectors/enablebanking.routes';
 import { agentKeyRoutes, mcpRoutes } from './modules/agents/routes';
-import { initDB } from './db/client';
+import {registerWise,wiseConfig} from './modules/connectors/wise';
+import { db, initDB } from './db/client';
 import { isAllowedCorsOrigin } from './utils/cors';
 
 const server: FastifyInstance = Fastify({
@@ -104,6 +105,7 @@ const start = async () => {
         await server.register(receiptsRoutes, { prefix: '/api/receipts' });
         await server.register(syncRoutes, { prefix: '/api/sync' });
         await server.register(connectorRoutes, { prefix: '/api/connectors' });
+        await server.register(async app=>registerWise(app,db,wiseConfig(process.env)),{prefix:'/api/connectors/wise'});
         await server.register(enableBankingRoutes, { prefix: '/api/connectors/enablebanking' });
         await server.register(agentKeyRoutes, { prefix: '/api/agents/keys' });
         await server.register(mcpRoutes);
