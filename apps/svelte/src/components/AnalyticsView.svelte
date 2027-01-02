@@ -528,15 +528,8 @@
       ? Math.round(((cashflow.totalIncome - cashflow.totalExpense) / cashflow.totalIncome) * 100)
       : 0,
   );
-  let avgPeriodExp = $derived(
-    cashflow.periods.length > 0 ? cashflow.totalExpense / cashflow.periods.length : 0,
-  );
-  let avgMonthlyBurn = $derived.by(() => {
-    const months = new Set(rangedTransactions.filter((t) => !t.isTransfer && t.amount < 0).map((t) => t.date.slice(0, 7)));
-    return months.size > 0 ? cashflow.totalExpense / months.size : 0;
-  });
   let runwayMonths = $derived(
-    avgMonthlyBurn > 1 && totalPositiveAssets > 0 ? totalPositiveAssets / avgMonthlyBurn : null,
+    cashflow.monthlyExpense > 0 && totalPositiveAssets > 0 ? totalPositiveAssets / cashflow.monthlyExpense : null,
   );
 
   const today = new Date().toISOString().slice(0, 10);
@@ -694,12 +687,12 @@
         <span class="kpi-lbl">Oszczędności</span>
         <strong class="kpi-val mono" class:pos={savingsRate >= 0} class:neg={savingsRate < 0}>{savingsRate}%</strong>
       </div>
-      <div class="kpi kpi-burn">
-        <span class="kpi-lbl">Śr. / okres</span>
-        <strong class="kpi-val mono">{fmtBench(avgPeriodExp)}</strong>
+      <div class="kpi kpi-burn" title="Wydatki z całego zakresu podzielone przez liczbę miesięcy. Niepełne miesiące liczymy proporcjonalnie do liczby dni.">
+        <span class="kpi-lbl">Śr. miesięcznie</span>
+        <strong class="kpi-val mono">{fmtBench(cashflow.monthlyExpense)}</strong>
       </div>
       <div class="kpi kpi-runway">
-        <span class="kpi-lbl">Runway</span>
+        <span class="kpi-lbl">Poduszka finansowa</span>
         <strong class="kpi-val mono accent">
           {runwayMonths !== null
             ? `${runwayMonths.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} mies.`
@@ -1346,7 +1339,7 @@
       <div class="card-head">
         <div>
           <h2>Cashflow (Przychody vs Wydatki)</h2>
-          <p class="card-sub">{cashflow.periods.length} pkt · {GROUPING_DESC[cashflow.grouping] || cashflow.grouping}</p>
+          <p class="card-sub">{cashflow.truncated ? 'Ostatnie ' : ''}{cashflow.periods.length} pkt · {GROUPING_DESC[cashflow.grouping] || cashflow.grouping}</p>
         </div>
         <div class="inline-legend">
           <span><span class="dot" style="background:var(--income);"></span> Przychody</span>

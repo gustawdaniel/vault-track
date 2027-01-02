@@ -288,3 +288,34 @@ describe.skipIf(!fs.existsSync(backupPath))('CashDroid Pro Ledger Engine (Svelte
     expect(result.totalExpense).toBe(60);
   });
 });
+
+describe('Monthly spending across the entire cashflow range', () => {
+  const tx = (date: string, amount: number) => ({
+    date, amount, currency: 'PLN', categoryName: 'Food', isTransfer: false,
+  } as Parameters<typeof buildCashflowAnalytics>[0][number]);
+
+  it.each(['day', 'week', 'month', 'quarter', 'year', 'auto'] as const)(
+    'keeps totals and monthly spending independent of the %s chart limit', grouping => {
+      const result = buildCashflowAnalytics(
+        [tx('2024-01-01', -100), tx('2024-01-02', 500), tx('2024-12-31', -200)],
+        'PLN', '2024-01-01', '2024-12-31', grouping, n => n, 2,
+      );
+      expect(result.totalIncome).toBe(500);
+      expect(result.totalExpense).toBe(300);
+      expect(result.monthlyExpense).toBe(25);
+      if (grouping === 'day') {
+        expect(result.truncated).toBe(true);
+        expect(result.periods.map(p => p.key)).toEqual(['2024-12-30', '2024-12-31']);
+      }
+    },
+  );
+
+  it.each([
+    ['2024-02-29', '2024-02-29', 29],
+    ['2026-12-01', '2027-01-02', 1 / (1 + 2 / 31)],
+    ['2024-02-15', '2024-03-10', 1 / (15 / 29 + 10 / 31)],
+  ] as const)('prorates %s through %s inclusively', (from, to, factor) => {
+    const report = buildCashflowAnalytics([tx(from, -10)], 'PLN', from, to, 'month', n => n);
+    expect(report.monthlyExpense).toBeCloseTo(10 * factor);
+  });
+});

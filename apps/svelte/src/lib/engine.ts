@@ -585,14 +585,28 @@ function startOfGrouping(date: Date, grouping: ResolvedGrouping): Date {
   return result;
 }
 
-function addGrouping(date: Date, grouping: ResolvedGrouping): Date {
-  const result = new Date(date.getTime());
-  if (grouping === 'day') result.setUTCDate(result.getUTCDate() + 1);
-  else if (grouping === 'week') result.setUTCDate(result.getUTCDate() + 7);
-  else if (grouping === 'month') result.setUTCMonth(result.getUTCMonth() + 1);
-  else if (grouping === 'quarter') result.setUTCMonth(result.getUTCMonth() + 3);
-  else result.setUTCFullYear(result.getUTCFullYear() + 1);
-  return result;
+// Keep only the latest chart columns. Report totals cover the entire range.
+function chartWindow(start: Date, end: Date, grouping: ResolvedGrouping, limit: number) {
+  const periodKeys: Date[] = [];
+  const cursor = new Date(end);
+  while (cursor >= start && periodKeys.length < limit) {
+    periodKeys.push(new Date(cursor));
+    if (grouping === 'day' || grouping === 'week') {
+      cursor.setUTCDate(cursor.getUTCDate() - (grouping === 'day' ? 1 : 7));
+    } else {
+      cursor.setUTCMonth(cursor.getUTCMonth() - (grouping === 'month' ? 1 : grouping === 'quarter' ? 3 : 12));
+    }
+  }
+  return { periodKeys: periodKeys.reverse(), truncated: cursor >= start };
+}
+
+// Inclusive calendar dates. Each full month weighs one, including February.
+function calendarMonths(start: Date, end: Date) {
+  if (end < start) return 0;
+  const days = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const gap = (end.getUTCFullYear() - start.getUTCFullYear()) * 12 + end.getUTCMonth() - start.getUTCMonth();
+  if (gap === 0) return (end.getUTCDate() - start.getUTCDate() + 1) / days(start);
+  return gap - 1 + (days(start) - start.getUTCDate() + 1) / days(start) + end.getUTCDate() / days(end);
 }
 
 function groupingLabelText(date: Date, grouping: ResolvedGrouping): string {
@@ -704,18 +718,7 @@ export function buildGroupedCategoryAnalytics(
     .slice(0, topCategoryLimit)
     .map(([category]) => category);
 
-  const periodKeys: Date[] = [];
-  let cursor = new Date(startKey.getTime());
-  while (cursor.getTime() <= endKey.getTime() && periodKeys.length <= maxPeriods) {
-    periodKeys.push(new Date(cursor.getTime()));
-    cursor = addGrouping(cursor, grouping);
-  }
-
-  let truncated = false;
-  if (periodKeys.length > maxPeriods) {
-    periodKeys.splice(0, periodKeys.length - maxPeriods);
-    truncated = true;
-  }
+  const { periodKeys, truncated } = chartWindow(startKey, endKey, grouping, maxPeriods);
 
   let maxPeriodTotal = 1;
   let maxCell = 1;
@@ -773,6 +776,7 @@ export interface CashflowAnalytics {
   maxValue: number;
   totalIncome: number;
   totalExpense: number;
+  monthlyExpense: number;
   truncated: boolean;
 }
 
@@ -808,6 +812,7 @@ export function buildCashflowAnalytics(
       maxValue: 1,
       totalIncome: 0,
       totalExpense: 0,
+      monthlyExpense: 0,
       truncated: false,
     };
   }
@@ -817,6 +822,8 @@ export function buildCashflowAnalytics(
   const fromBoundary = dateFrom ? dateFrom.slice(0, 10) : null;
   const toBoundary = dateTo ? dateTo.slice(0, 10) : null;
 
+  let totalIncome = 0;
+  let totalExpense = 0;
   const stats = new Map<string, { income: number; expense: number }>();
 
   for (const tx of rows) {
@@ -835,38 +842,23 @@ export function buildCashflowAnalytics(
       stats.set(key, stat);
     }
 
-    if (category.startsWith('Income')) {
-      stat.income += value;
-    } else if (value > 0) {
+    if (category.startsWith('Income') || value > 0) {
+      totalIncome += value;
       stat.income += value;
     } else {
+      totalExpense += Math.abs(value);
       stat.expense += Math.abs(value);
     }
   }
 
-  const periodKeys: Date[] = [];
-  let cursor = new Date(startKey.getTime());
-  while (cursor.getTime() <= endKey.getTime() && periodKeys.length <= maxPeriods) {
-    periodKeys.push(new Date(cursor.getTime()));
-    cursor = addGrouping(cursor, grouping);
-  }
+  const { periodKeys, truncated } = chartWindow(startKey, endKey, grouping, maxPeriods);
 
-  let truncated = false;
-  if (periodKeys.length > maxPeriods) {
-    periodKeys.splice(0, periodKeys.length - maxPeriods);
-    truncated = true;
-  }
-
-  let totalIncome = 0;
-  let totalExpense = 0;
-
+  const months = calendarMonths(start, end);
   const periods: CashflowAnalyticsPeriod[] = periodKeys.map((date) => {
     const key = formatDateOnly(date);
     const stat = stats.get(key);
     const income = roundCurrency(stat?.income ?? 0, baseCurrency);
     const expense = roundCurrency(stat?.expense ?? 0, baseCurrency);
-    totalIncome += income;
-    totalExpense += expense;
     return {
       key,
       label: groupingLabelText(date, grouping),
@@ -882,6 +874,7 @@ export function buildCashflowAnalytics(
     maxValue: Math.max(1, ...periods.map((period) => Math.max(period.income, period.expense))),
     totalIncome: roundCurrency(totalIncome, baseCurrency),
     totalExpense: roundCurrency(totalExpense, baseCurrency),
+    monthlyExpense: months > 0 ? totalExpense / months : 0,
     truncated,
   };
 }
