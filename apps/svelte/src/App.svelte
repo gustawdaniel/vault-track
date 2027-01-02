@@ -126,6 +126,21 @@
     localStorage.setItem('ocm-theme', theme);
   }
 
+  type GroupFilter={name:string;ids:string[]};
+  let groupFilter=$state.raw<GroupFilter|null>(null);
+  const groupIds=$derived(groupFilter?new Set(groupFilter.ids):null);
+  function clearGroup(){
+    groupFilter=null;
+    history.replaceState({},'');
+  }
+  function showGroup(name:string,ids:string[],from:string,to:string){
+    goLedger('',from,to);
+    groupFilter={name,ids};
+    filter.type='expense';
+    history.replaceState({groupFilter},'');
+    window.scrollTo(0,0);
+  }
+
   // --- Deep links: /?tab=ledger&account=...&currency=PLN ---
   function readUrlState() {
     if (typeof window === 'undefined') return;
@@ -137,6 +152,7 @@
         ? tab
         : 'ledger';
 
+    groupFilter=activeTab==='ledger'?history.state?.groupFilter??null:null;
     const currency = params.get('currency');
     baseCurrency = currency && (ALL_CURRENCIES as readonly string[]).includes(currency)
       ? (currency as Currency)
@@ -191,11 +207,12 @@
     const next = `${window.location.pathname}?${params.toString()}`;
     const current = `${window.location.pathname}${window.location.search}`;
     if (next !== current) {
-      history.replaceState({}, '', next);
+      history.replaceState({groupFilter}, '', next);
     }
   }
 
   function setActiveTab(tab: Tab) {
+    groupFilter=null;
     activeTab = tab;
     if (typeof window === 'undefined' || !urlReady) return;
     const params = new URLSearchParams(window.location.search);
@@ -448,7 +465,11 @@
   let fetchingRates=$state(false);
   let ratesFailed=$state(false);
   let worthDialog:HTMLDialogElement;
-  const worth=$derived(valuation(reconciliation.accountsWithMeta,selectedAccountIds,usdRates,baseCurrency));
+  // Archived accounts remain searchable in historical reports.
+  const fiatAccounts=$derived(reconciliation.accountsWithMeta.filter(a=>!CRYPTO_CURRENCIES.has(a.currency)));
+  const worthAccounts=$derived(activePresetId==='no-crypto'?fiatAccounts:reconciliation.accountsWithMeta);
+  const worthScope=$derived(activePresetId==='no-crypto'?[]:selectedAccountIds);
+  const worth=$derived(valuation(worthAccounts,worthScope,usdRates,baseCurrency));
   const rateCurrencies=$derived(worth.entries.flatMap(({account})=>account.currency===baseCurrency?[]:[account.currency,baseCurrency]));
   const statusRates=$derived(rateStatus(quotes,rateCurrencies,rateClock));
   const rateDate=$derived(statusRates.oldest);
@@ -458,8 +479,13 @@
   const reportStatus=$derived(rateStatus(quotes,reportCodes,rateClock));
   const reportMissing=$derived(reportStatus.missing);
   const reportCached=$derived(reportCodes.filter(c=>quotes[c]&&(ratesFailed||latestBatch[c]?.fetched!==quotes[c].fetched)));
+  const allWorth=$derived(valuation(reconciliation.accountsWithMeta,[],usdRates,baseCurrency));
+  const fiatWorth=$derived(valuation(fiatAccounts,[],usdRates,baseCurrency));
+  let mobileMasked=$state(localStorage.getItem('vt-mobile-mask')==='yes');
+  const mobileCodes=$derived(allWorth.entries.flatMap(({account})=>account.currency===baseCurrency?[]:[account.currency,baseCurrency]));
+  const mobileRates=$derived(rateStatus(quotes,mobileCodes,rateClock));
   const scopedNetWorth=$derived(worth.total);
-  const scopedNetWorthPln=$derived(valuation(reconciliation.accountsWithMeta,selectedAccountIds,usdRates,'PLN').total);
+  const scopedNetWorthPln=$derived(valuation(worthAccounts,worthScope,usdRates,'PLN').total);
 
   let scopedTimelineItems = $derived(
     buildLedgerTimeline(
@@ -625,7 +651,7 @@
     }
     return [...groups].sort(([a],[b])=>a.localeCompare(b,'pl'));
   });
-  const trend=$derived(worthSeries(transactionsList,appState.accounts,selectedAccountIds,toDateInput(new Date()),(amount,c)=>amount*(worthRate(usdRates,c,baseCurrency)??NaN)));
+  const trend=$derived(worthSeries(transactionsList,activePresetId==='no-crypto'?Object.fromEntries(fiatAccounts.map(a=>[a.id,a])):appState.accounts,worthScope,toDateInput(new Date()),(amount,c)=>amount*(worthRate(usdRates,c,baseCurrency)??NaN)));
 
   function convertCurrency(amount: number, from: string, to: string): number {
     return amount===0?0:amount*(worthRate(usdRates,from,to)??NaN);
@@ -696,10 +722,14 @@
   let netWorthShown = $state(false);
   const MASK = '••• •••,••';
 
+  const groupRows=$derived.by(()=>{
+    const ids=groupIds;
+    return ids?transactionsList.filter(t=>ids.has(t.id)):transactionsList;
+  });
   let timelineItems = $derived(
     buildLedgerTimeline(
-      transactionsList,
-      assertsList,
+      groupRows,
+      groupIds?[]:assertsList,
       accountsList,
       categoriesList,
       filter,
@@ -809,7 +839,7 @@
     let txCount = 0;
     // A text query spans all accounts, so the summary must use the base currency.
     const searchActive = filter.search.trim().length > 0;
-    const selectedAcc = !searchActive && filter.accountId
+    const selectedAcc = !groupIds && !searchActive && filter.accountId
       ? appState.accounts[filter.accountId]
       : null;
     const summaryCurrency: Currency = selectedAcc ? selectedAcc.currency : baseCurrency;
@@ -2676,6 +2706,31 @@
       </div>
     </header>
 
+    {#if activeTab==='ledger' && !loading}
+      <section class="mobile-balances" aria-label="Wartość netto aktywnych rachunków">
+        {#each [allWorth,fiatWorth] as v,i}
+          <div>
+            <span>{i===0?'Netto · wszystkie konta':'Netto · bez krypto'}</span>
+            <strong class="mono" class:neg={!mobileMasked && v.total!==null && v.total<0}>
+              {mobileMasked?MASK:v.total===null?'— '+baseCurrency:formatMoney(v.total,baseCurrency)}
+            </strong>
+          </div>
+        {/each}
+        <button aria-label={mobileMasked?'Pokaż salda':'Ukryj salda'} aria-pressed={mobileMasked} onclick={()=>{
+          mobileMasked=!mobileMasked;localStorage.setItem('vt-mobile-mask',mobileMasked?'yes':'no');
+        }}>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/>
+            {#if mobileMasked}<path d="M3 3l18 18"/>{/if}
+          </svg>
+        </button>
+        {#if !mobileMasked && (mobileRates.missing.length||mobileRates.stale||ratesFailed&&mobileRates.oldest)}
+          <button class="mobile-rate" disabled={fetchingRates} onclick={fetchLiveExchangeRates}>
+            {fetchingRates?'Pobieram kursy…':mobileRates.missing.length?'Brak kursów · '+mobileRates.missing.join(', ')+' ↻':'Kursy z '+mobileRates.oldest+' ↻'}
+          </button>
+        {/if}
+      </section>
+    {/if}
     <!-- MOBILE GLOBAL PRESET STRIP -->
     <div class="mobile-preset-strip mobile-only">
       <button
@@ -2780,10 +2835,11 @@
 
       <!-- FILTER & SUMMARY BAR -->
       {#snippet clearLedgerFilters()}
-        {#if filter.search || filter.category || filter.project || filter.type !== 'all' || filter.dateFrom || filter.dateTo || filter.accountId}
+        {#if groupFilter || filter.search || filter.category || filter.project || filter.type !== 'all' || filter.dateFrom || filter.dateTo || filter.accountId}
           <button
             class="btn btn-ghost"
             onclick={() => {
+              clearGroup();
               filter.accountId = '';
               filter.search = '';
               filter.category = '';
@@ -2798,6 +2854,13 @@
         {/if}
       {/snippet}
       <section class="filter-bar">
+        {#if groupFilter}
+          <div class="group-scope">
+            <button onclick={()=>{clearGroup();filter.type='all';setActiveTab('analytics')}}>← Analityka</button>
+            <span>Grupa · {groupFilter.name} · pozycji {timelineItems.length} z {groupFilter.ids.length}</span>
+            <button onclick={clearGroup}>Usuń grupę ×</button>
+          </div>
+        {/if}
         <div class="filter-inputs">
           <input
             type="search"
@@ -3130,6 +3193,7 @@
             analyticsGrouping = 'auto';
           }}
           onSetGrouping={(g) => (analyticsGrouping = g)}
+          onCluster={showGroup}
           onDrillCategory={(cat) => {
             if (cat) {
               filter.category = cat;
@@ -5705,6 +5769,19 @@
     50% { opacity: 1; }
   }
 
+  .group-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;padding:7px 10px;background:var(--accent-primary-bg);border-radius:5px;overflow-wrap:anywhere}
+  .group-scope button{color:var(--accent-primary);font-weight:600}
+  .group-scope button:last-child{margin-left:auto}
+  .mobile-balances{display:none}
+  @media(max-width:768px){
+    .mobile-balances{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 32px;align-items:center;gap:5px;padding:8px 8px 3px;background:var(--bg-surface)}
+    .mobile-balances div{padding:0 4px;min-width:0}
+    .mobile-balances div+div{padding-left:9px;border-left:1px solid var(--border-subtle)}
+    .mobile-balances span{display:block;color:var(--text-secondary);font-size:11px}
+    .mobile-balances strong{display:block;font-size:clamp(12px,3.55vw,16px);letter-spacing:-.04em;overflow-wrap:anywhere}
+    .mobile-balances button{color:var(--text-secondary);padding:6px 0}
+    .mobile-balances .mobile-rate{grid-column:1/-1;color:var(--warning);font-size:11px;padding:0}
+  }
   .mobile-preset-strip {
     display: none;
   }

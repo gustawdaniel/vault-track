@@ -127,6 +127,13 @@ describe('analytics-science engine', () => {
     const res = buildSpendingClusters(txs, 'PLN', convert, 8);
     expect(res.clusters.length).toBeGreaterThanOrEqual(2);
     expect(res.totalSpend).toBe(625);
+    const limited = buildSpendingClusters(txs, 'PLN', convert, 1);
+    expect(limited.clusters.some(c => c.name === 'Pozostałe wydatki')).toBe(true);
+    expect(limited.clusters.flatMap(c => c.ids).sort()).toEqual(txs.map(t => t.id));
+    for (const group of limited.clusters.flatMap(c => [c, ...c.topPayees])) {
+      const rows = txs.filter(t => group.ids.includes(t.id));
+      expect(rows.reduce((sum, t) => sum - t.amount, 0)).toBe(group.total);
+    }
     expect(res.edges.length).toBeGreaterThanOrEqual(1); // co-occurred in 3 shared weeks
     for (const c of res.clusters) {
       expect(c.x).toBeGreaterThan(0);
@@ -166,8 +173,8 @@ describe('TF-IDF reporting period', () => {
     const report = buildSpendingClusters(inAnalyticsRange(hosting, from, to), 'PLN', convert);
     expect(report.totalSpend).toBe(250);
     expect(report.clusters[0]?.topPayees).toEqual([
-      { name: 'Cloud Hosting Server', total: 200, count: 2 },
-      { name: 'Cloud Hosting DNS', total: 50, count: 1 },
+      { name: 'Cloud Hosting Server', total: 200, count: 2, ids:['jan','dec'] },
+      { name: 'Cloud Hosting DNS', total: 50, count: 1, ids:['dns'] },
     ]);
   });
 

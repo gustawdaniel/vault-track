@@ -672,13 +672,14 @@ export interface SpendingCluster {
   dominantGroup: string;
   color: string;
   keywords: string[];
-  topPayees: Array<{ name: string; total: number; count: number }>;
+  ids: string[];
+  topPayees: Array<{ name: string; total: number; count: number; ids:string[] }>;
   categories: string[];
   total: number;
   share: number;
   txCount: number;
   medianTicket: number;
-  regularity: 'stały rytm' | 'okresowy' | 'impulsywny';
+  regularity: 'stały rytm' | 'okresowy' | 'nieregularnie' | 'za mało danych' | 'różne wydatki';
   /** Normalized 2D graph position in [0.1..0.9] x [0.12..0.88] */
   x: number;
   y: number;
@@ -779,7 +780,7 @@ export function buildSpendingClusters(
   // Step 1: Aggregate into merchant-category micro-documents (fast & semantically clean even on 10k txs)
   interface MicroDoc {
     key: string;
-    payees: Map<string, { total: number; count: number }>;
+    payees: Map<string, { total: number; count: number; ids:string[] }>;
     category: string;
     group: string;
     total: number;
@@ -819,9 +820,10 @@ export function buildSpendingClusters(
       docsMap.set(docKey, doc);
     }
     // TF-IDF groups aliases by token prefix, but each recipient keeps its own amount.
-    const recipient = doc.payees.get(payee) ?? { total: 0, count: 0 };
+    const recipient = doc.payees.get(payee) ?? { total: 0, count: 0, ids: [] as string[] };
     recipient.total += val;
     recipient.count++;
+    recipient.ids.push(t.id);
     doc.payees.set(payee, recipient);
     doc.total += val;
     doc.amounts.push(val);
@@ -877,6 +879,7 @@ export function buildSpendingClusters(
   }
 
   const rawClusters: RawCluster[] = [];
+  const other:RawCluster={centroid:new Map(),docs:[],total:0};
   const SIM_THRESHOLD = 0.24;
 
   for (const doc of docs) {
@@ -905,22 +908,12 @@ export function buildSpendingClusters(
       for (const [tok, v] of doc.tfidf) centroid.set(tok, v * w);
       rawClusters.push({ centroid, docs: [doc], total: doc.total });
     } else {
-      // Attach tail documents to closest existing cluster by category or cosine
-      let fallbackIdx = 0;
-      let fallbackSim = -1;
-      for (let i = 0; i < rawClusters.length; i++) {
-        const sim = cosineSim(doc.tfidf, rawClusters[i]!.centroid);
-        if (sim > fallbackSim) {
-          fallbackSim = sim;
-          fallbackIdx = i;
-        }
-      }
-      const cl = rawClusters[fallbackIdx]!;
-      cl.docs.push(doc);
-      cl.total += doc.total;
+      // No match above the threshold. Never attribute unrelated purchases to a named merchant.
+      other.docs.push(doc);
+      other.total+=doc.total;
     }
   }
-
+  if(other.docs.length)rawClusters.push(other);
   rawClusters.sort((a, b) => b.total - a.total);
 
   // Step 4: Synthesize human-readable topic titles, keywords, regularity & color
@@ -931,7 +924,7 @@ export function buildSpendingClusters(
   const clusters: SpendingCluster[] = rawClusters.map((rc, idx) => {
     const groupTotals = new Map<string, number>();
     const catTotals = new Map<string, number>();
-    const payeeAgg = new Map<string, { total: number; count: number }>();
+    const payeeAgg = new Map<string, { total: number; count: number; ids:string[] }>();
     const allAmounts: number[] = [];
     const allDates: string[] = [];
     const weeks = new Set<string>();
@@ -941,9 +934,10 @@ export function buildSpendingClusters(
       groupTotals.set(d.group, (groupTotals.get(d.group) || 0) + d.total);
       catTotals.set(d.category, (catTotals.get(d.category) || 0) + d.total);
       for (const [name, part] of d.payees) {
-        const pa = payeeAgg.get(name) ?? { total: 0, count: 0 };
+        const pa = payeeAgg.get(name) ?? { total: 0, count: 0, ids: [] as string[] };
         pa.total += part.total;
         pa.count += part.count;
+        pa.ids.push(...part.ids);
         payeeAgg.set(name, pa);
       }
       for (const a of d.amounts) allAmounts.push(a);
@@ -968,7 +962,7 @@ export function buildSpendingClusters(
     const topPayees = [...payeeAgg.entries()]
       .sort((a, b) => b[1].total - a[1].total)
       .slice(0, 5)
-      .map(([name, s]) => ({ name, total: roundCurrency(s.total, baseCurrency), count: s.count }));
+      .map(([name, s]) => ({ name, total: roundCurrency(s.total, baseCurrency), count: s.count, ids:s.ids }));
 
     const keywords = [...kwScores.entries()]
       .sort((a, b) => b[1] - a[1])
@@ -979,16 +973,16 @@ export function buildSpendingClusters(
     const leadCat = topCats[0] || dominantGroup;
     const catShort = leadCat.includes(':') ? leadCat.split(':')[1]! : leadCat;
     const leadPayee = topPayees[0]?.name.split(/\s+/).slice(0, 2).join(' ') || '';
-    const name =
+    const name = rc===other ? 'Pozostałe wydatki' :
       topPayees.length === 1
         ? `${titleCase(catShort)} · ${leadPayee}`
         : leadPayee && !catShort.toLowerCase().includes(leadPayee.toLowerCase())
-          ? `${titleCase(catShort)} (${leadPayee}${topPayees.length > 1 ? ` +${topPayees.length - 1}` : ''})`
+          ? `${titleCase(catShort)} (${leadPayee}${topPayees.length > 1 ? ` +${payeeAgg.size - 1}` : ''})`
           : `${titleCase(dominantGroup)} · ${titleCase(catShort)}`;
 
     // Regularity from inter-arrival day CV (coefficient of variation)
     const sortedDates = [...new Set(allDates)].sort();
-    let regularity: SpendingCluster['regularity'] = 'impulsywny';
+    let regularity: SpendingCluster['regularity'] = 'nieregularnie';
     if (sortedDates.length >= 4) {
       const gaps: number[] = [];
       for (let i = 1; i < sortedDates.length; i++) {
@@ -1000,16 +994,16 @@ export function buildSpendingClusters(
       const cv = meanGap > 0 ? sdGap / meanGap : 2;
       if (cv <= 0.65 || meanGap <= 7) regularity = 'stały rytm';
       else if (cv <= 1.25) regularity = 'okresowy';
-    } else if (sortedDates.length >= 2) {
-      regularity = 'okresowy';
-    }
+    } else regularity='za mało danych';
+    if(rc===other)regularity='różne wydatki';
 
     return {
       id: `cl-${idx}`,
       name,
       dominantGroup,
       color: groupColorMap.get(dominantGroup)!,
-      keywords,
+      keywords:rc===other?[]:keywords,
+      ids:[...payeeAgg.values()].flatMap(p=>p.ids),
       topPayees,
       categories: topCats.slice(0, 4),
       total: roundCurrency(rc.total, baseCurrency),
@@ -1108,11 +1102,7 @@ export function buildSpendingClusters(
     }
   }
 
-  const topCluster = clusters[0];
-  const steadyCount = clusters.filter((c) => c.regularity === 'stały rytm').length;
-  const finding = topCluster
-    ? `Odkryto ${clusters.length} klastrów nawyków (${keptEdges.length} powiązań). Dominuje „${topCluster.name}” (${topCluster.share}% wydatków), a ${steadyCount} klastry mają stały rytm zakupowy.`
-    : 'Brak klastrów do wyświetlenia.';
+  const finding = 'Każdy wydatek trafia do jednej grupy na podstawie odbiorcy, opisu, kategorii i kwoty. Nazwa to przykład. Kliknij sumę, aby zobaczyć wszystkie pozycje, lub odbiorcę, aby zobaczyć tylko jego część.';
 
   return {
     clusters,

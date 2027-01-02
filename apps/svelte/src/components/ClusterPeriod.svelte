@@ -15,7 +15,7 @@
 </script>
 
 <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-x-0 border-y border-solid border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs">
-  <span class="font-semibold">Okres klastrów</span>
+  <span class="font-semibold">Okres analizy</span>
   <span class="mono">{from ? display(from) : 'Początek historii'} – {to ? display(to) : 'Koniec historii'}</span>
   <select
     class="rounded-md! border border-solid border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1"

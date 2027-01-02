@@ -51,6 +51,7 @@
     onSetDateRange: (from: string, to: string) => void;
     onSetGrouping: (g: AnalyticsGrouping) => void;
     onDrillCategory: (category: string) => void;
+    onCluster: (name:string,ids:string[],from:string,to:string)=>void;
     onDrillPayee: (payee: string) => void;
   }
 
@@ -71,6 +72,7 @@
     onSetDateRange,
     onSetGrouping,
     onDrillCategory,
+    onCluster,
     onDrillPayee,
   }: Props = $props();
 
@@ -674,7 +676,7 @@
       <div class="section-pills">
         <button type="button" class="pill" class:active={anSection === 'all'} onclick={() => (anSection = 'all')}>Wszystko</button>
         <button type="button" class="pill" class:active={anSection === 'core'} onclick={() => (anSection = 'core')}>Przepływy & Trendy</button>
-        <button type="button" class="pill" class:active={anSection === 'clusters'} onclick={() => (anSection = 'clusters')}>Klastry (TF-IDF)</button>
+        <button type="button" class="pill" class:active={anSection === 'clusters'} onclick={() => (anSection = 'clusters')}>Grupy wydatków</button>
         <button type="button" class="pill" class:active={anSection === 'lab'} onclick={() => (anSection = 'lab')}>Laboratorium</button>
       </div>
     </div>
@@ -1703,6 +1705,7 @@
       {convertCurrency}
       sectionMode={anSection === 'clusters' ? 'clusters' : anSection === 'lab' ? 'lab' : 'all'}
       {onDrillCategory}
+      {onCluster}
       {onDrillPayee}
     />
   {/if}
