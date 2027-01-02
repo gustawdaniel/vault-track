@@ -1,9 +1,7 @@
 import Fastify, { FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
-import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
 import fastifyMultipart from '@fastify/multipart';
-import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { currencyRoutes } from './modules/currency/routes';
 import { usersRoutes } from './modules/users/routes';
 import { adminRoutes } from './modules/admin/routes';
@@ -69,26 +67,6 @@ const start = async () => {
             },
         });
 
-        const isProduction = process.env.NODE_ENV === 'production';
-
-        if (!isProduction) {
-            await server.register(swagger, {
-                openapi: {
-                    info: {
-                        title: 'VaultTrack API',
-                        description: 'Backend API for VaultTrack/Open Cash Manager',
-                        version: '0.1.0',
-                    },
-                    servers: [],
-                },
-                transform: jsonSchemaTransform,
-            });
-
-            await server.register(swaggerUi, {
-                routePrefix: '/documentation',
-            });
-        }
-
         // Health Check
         server.get('/health', async () => {
             return { status: 'ok', timestamp: new Date().toISOString() };
@@ -114,9 +92,6 @@ const start = async () => {
         await server.listen({ port, host: '0.0.0.0' });
         console.log(`Server listening on http://localhost:${port}`);
         if (process.env.NODE_ENV !== 'test') startBankSyncSchedule();
-        if (!isProduction) {
-            console.log(`Documentation available at http://localhost:${port}/documentation`);
-        }
     } catch (err) {
         server.log.error(err);
         process.exit(1);

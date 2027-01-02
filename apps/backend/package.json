@@ -23,8 +23,6 @@
     "dependencies": {
         "@fastify/cors": "^11.4.3",
         "@fastify/multipart": "^10.1.10",
-        "@fastify/swagger": "^9.10.0",
-        "@fastify/swagger-ui": "^6.1.5",
         "@google/generative-ai": "^0.24.1",
         "@libsql/client": "^0.18.0",
         "@modelcontextprotocol/sdk": "^1.32.3",

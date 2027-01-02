@@ -1,7 +1,7 @@
 {
   "framework": "vite",
-  "installCommand": "npm install",
-  "buildCommand": "npm run build",
+  "installCommand": "npx --yes pnpm@10.30.3 --filter svelte --fail-if-no-match install --frozen-lockfile",
+  "buildCommand": "npx --yes pnpm@10.30.3 run build",
   "outputDirectory": "dist",
   "rewrites": [
     {
